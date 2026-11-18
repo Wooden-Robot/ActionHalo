@@ -72,8 +72,11 @@ class AppRulesUiTest {
             actionRoot = openActions(profileRoot)
             drag(actionRoot, cancel = false) { assertEquals(moved, rowIds(actionRoot).take(3)) }
             clickDialog(actionRoot, android.R.id.button1)
+            val store = AppRulesStore(context)
+            store.setProfile(source, store.profile(source).copy(trigger = AppRulesStore.TriggerMode.OFF))
             clickDialog(profileRoot, android.R.id.button1)
             assertEquals(moved, AppRulesStore(context).profile(source).actions)
+            assertEquals(AppRulesStore.TriggerMode.OFF, store.triggerMode(source))
         }
     }
 

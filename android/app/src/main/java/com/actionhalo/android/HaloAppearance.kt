@@ -65,14 +65,15 @@ internal object HaloAppearance {
         preferences(context).edit().putBoolean(HAPTICS_KEY, enabled).apply()
     }
 
+    val resetKeys = setOf(GTA_MODE_KEY, ACTIONS_PER_PAGE_KEY, MENU_SIZE_KEY, DIM_KEY, HAPTICS_KEY, INITIAL_POSITION_KEY)
+
     fun reset(context: Context) {
-        preferences(context).edit().remove(GTA_MODE_KEY).remove(ACTIONS_PER_PAGE_KEY)
-            .remove(MENU_SIZE_KEY).remove(DIM_KEY).remove(HAPTICS_KEY).remove(INITIAL_POSITION_KEY).apply()
+        val edit = preferences(context).edit()
+        resetKeys.forEach(edit::remove)
+        edit.apply()
     }
 
-    fun isAppearanceKey(key: String?): Boolean = key in setOf(
-        GTA_MODE_KEY, ACTIONS_PER_PAGE_KEY, MENU_SIZE_KEY, DIM_KEY, HAPTICS_KEY, INITIAL_POSITION_KEY, KEEP_AFTER_COPY_KEY,
-    )
+    fun isAppearanceKey(key: String?): Boolean = key in resetKeys || key == KEEP_AFTER_COPY_KEY
 
     private fun preferences(context: Context) = context.getSharedPreferences(SETTINGS_NAME, Context.MODE_PRIVATE)
 

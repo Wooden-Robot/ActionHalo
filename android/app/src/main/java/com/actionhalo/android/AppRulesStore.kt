@@ -13,41 +13,59 @@ internal class AppRulesStore(private val context: Context) {
     data class Profile(val trigger: TriggerMode = TriggerMode.DEFAULT, val actions: List<String>? = null)
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
-    fun packages(): List<String> = profiles().keys().asSequence().toList().sorted()
-    fun disabledPackages(): Set<String> {
-        val profiles = profiles()
-        return profiles.keys().asSequence()
-            .filter { profiles.optJSONObject(it)?.optString("trigger") == TriggerMode.OFF.name }.toSet()
-    }
+    fun packages(): List<String> = configuredProfiles().keys.sorted()
+    fun disabledPackages(): Set<String> = configuredProfiles().filterValues { it.trigger == TriggerMode.OFF }.keys
 
     /** Update the blacklist together, keeping each app's independent action order. */
     fun setDisabledPackages(packages: Set<String>) {
-        require(packages.all(::isValidPackageName))
+        updateDisabledPackages(disable = packages, enable = disabledPackages() - packages)
+    }
+
+    fun updateDisabledPackages(disable: Set<String>, enable: Set<String> = emptySet()) {
+        require(disable.all(::isValidPackageName) && enable.all(::isValidPackageName))
+        if (disable.isEmpty() && enable.isEmpty()) return
         val profiles = profiles()
         val previousCount = profiles.length()
-        profiles.keys().asSequence().toList().forEach { pkg ->
+        enable.forEach { pkg ->
             val profile = profiles.optJSONObject(pkg) ?: return@forEach
-            if (profile.optString("trigger") == TriggerMode.OFF.name && pkg !in packages) {
+            if (profile.optString("trigger") == TriggerMode.OFF.name) {
                 if (!profile.has("actions") || profile.isNull("actions")) profiles.remove(pkg)
                 else profile.put("trigger", TriggerMode.DEFAULT.name)
             }
         }
-        packages.forEach { pkg ->
+        disable.forEach { pkg ->
             val profile = profiles.optJSONObject(pkg) ?: JSONObject()
             profiles.put(pkg, profile.put("trigger", TriggerMode.OFF.name))
         }
         saveProfiles(profiles, previousCount)
     }
 
-    fun profile(packageName: String?): Profile {
-        val item = packageName?.let { profiles().optJSONObject(it) } ?: return Profile()
-        val trigger = TriggerMode.entries.find { it.name == item.optString("trigger") } ?: TriggerMode.DEFAULT
+    fun profile(packageName: String?): Profile = packageName?.let { configuredProfiles()[it] } ?: Profile()
+
+    fun configuredProfiles(): Map<String, Profile> {
+        val encoded = encodedProfiles()
+        cachedProfiles?.let { (source, profiles) -> if (source == encoded) return profiles }
+        val saved = profiles(encoded)
+        val decoded = saved.keys().asSequence().associateWith { decodeProfile(saved.optJSONObject(it)) }
+        cachedProfiles = encoded to decoded
+        return decoded
+    }
+
+    private fun decodeProfile(item: JSONObject?): Profile {
+        if (item == null) return Profile()
+        val triggerName = item.optString("trigger")
+        val trigger = TriggerMode.entries.find { it.name == triggerName } ?: TriggerMode.DEFAULT
         val actions = item.optJSONArray("actions")?.let { array ->
             List(array.length()) { array.optString(it) }.filter { it.isNotBlank() }.distinct()
         }
         return Profile(trigger, actions)
     }
     fun triggerMode(packageName: String?): TriggerMode = profile(packageName).trigger
+
+    fun hasActiveTriggers(): Boolean = configuredProfiles().values.any {
+        it.trigger == TriggerMode.AUTO || it.trigger == TriggerMode.BUTTON
+    }
+
     fun setProfile(packageName: String, profile: Profile) {
         require(isValidPackageName(packageName))
         val profiles = profiles()
@@ -69,7 +87,7 @@ internal class AppRulesStore(private val context: Context) {
 
     fun actionsFor(packageName: String?, allActions: List<HaloAction>): List<HaloAction> {
         val store = ActionStore(context)
-        val ids = profile(packageName).actions ?: store.actions().map { it.id }
+        val ids = profile(packageName).actions ?: store.enabledActions(allActions).map { it.id }
         val catalog = allActions.associateBy { it.id }
         val scopes = store.appScopes(ids)
         return ids.mapNotNull(catalog::get).filter { scopes.getValue(it.id).allows(packageName) }
@@ -91,7 +109,7 @@ internal class AppRulesStore(private val context: Context) {
     fun pauseAppFor(packageName: String, durationMillis: Long) {
         require(isValidPackageName(packageName) && durationMillis in 1..MAX_PAUSE)
         val saved = appPauses()
-        saved.keys().asSequence().toList().filter { appPauseRemainingMillis(it) == 0L }.forEach(saved::remove)
+        saved.keys().asSequence().toList().filter { remainingPause(saved.optJSONObject(it)) == 0L }.forEach(saved::remove)
         require(saved.length() < 200 || saved.has(packageName))
         val now = SystemClock.elapsedRealtime()
         saved.put(packageName, JSONObject().put("wall", System.currentTimeMillis() + durationMillis)
@@ -99,16 +117,21 @@ internal class AppRulesStore(private val context: Context) {
         preferences.edit().putString(APP_PAUSES, saved.toString()).apply()
     }
 
-    fun appPauseRemainingMillis(packageName: String?): Long {
-        val value = packageName?.let { appPauses().optJSONObject(it) } ?: return 0L
+    fun appPauseRemainingMillis(packageName: String?): Long =
+        remainingPause(packageName?.let { appPauses().optJSONObject(it) })
+
+    private fun remainingPause(value: JSONObject?): Long {
+        if (value == null) return 0L
         val now = SystemClock.elapsedRealtime()
         val wall = value.optLong("wall") - System.currentTimeMillis()
         val elapsed = value.optLong("elapsed") - now
         return (if (now < value.optLong("started")) wall else minOf(wall, elapsed)).coerceIn(0L, MAX_PAUSE)
     }
 
-    fun pausedPackages(): Set<String> = appPauses().keys().asSequence()
-        .filter { appPauseRemainingMillis(it) > 0L }.toSet() + visitPauses.keys
+    fun pausedPackages(): Set<String> {
+        val saved = appPauses()
+        return saved.keys().asSequence().filter { remainingPause(saved.optJSONObject(it)) > 0L }.toSet() + visitPauses.keys
+    }
 
     fun pauseAppVisit(packageName: String, sourceWindowId: Int) {
         require(isValidPackageName(packageName) && sourceWindowId >= 0)
@@ -154,10 +177,13 @@ internal class AppRulesStore(private val context: Context) {
         try { TileService.requestListeningState(context, ComponentName(context, PauseTileService::class.java)) }
         catch (_: RuntimeException) { /* The tile refreshes from persisted state when opened. */ }
     }
-    private fun profiles(): JSONObject = try { JSONObject(preferences.getString(PROFILES, "{}") ?: "{}") }
+    private fun encodedProfiles(): String? = try { preferences.getString(PROFILES, null) }
+        catch (_: ClassCastException) { null }
+    private fun profiles(encoded: String? = encodedProfiles()): JSONObject = try { JSONObject(encoded ?: "{}") }
         catch (_: Exception) { JSONObject() }
 
     companion object {
+        @Volatile private var cachedProfiles: Pair<String?, Map<String, Profile>>? = null
         private val visitPauses = mutableMapOf<String, Int>()
         fun clearVisitPauses() { visitPauses.clear() }
         const val PREFERENCES = "app_rules"
@@ -167,7 +193,7 @@ internal class AppRulesStore(private val context: Context) {
         const val ONE_HOUR = 3_600_000L
         private const val MAX_PAUSE = ONE_HOUR
         private const val APP_PAUSES = "temporary_app_pauses"
-        private const val PAUSE_WALL = "pause_until_wall"
+        const val PAUSE_WALL = "pause_until_wall"
         private const val PAUSE_ELAPSED = "pause_until_elapsed"
         private const val PAUSE_STARTED = "pause_started_elapsed"
         private val PACKAGE_NAME = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")

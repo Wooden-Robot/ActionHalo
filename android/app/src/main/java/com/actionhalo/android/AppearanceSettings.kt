@@ -3,6 +3,7 @@ package com.actionhalo.android
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.LayerDrawable
@@ -12,14 +13,20 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import kotlin.math.roundToInt
 
 /** A real, inert wheel keeps settings preview behavior in sync with the action surface. */
 internal class AppearanceSettings(private val activity: Activity,
     private val onChanged: () -> Unit = {},
     private val onReset: ((undo: () -> Unit) -> Unit)? = null) {
+    private data class PreviewConfiguration(val gta: Boolean, val count: Int, val size: Int,
+        val position: HaloAppearance.InitialPosition, val catalog: Map<String, *>)
+    private val store = ActionStore(activity)
+    private var displayedPreview: PreviewConfiguration? = null
     private lateinit var gta: Switch
     private lateinit var count: Button
     private lateinit var size: Button
@@ -145,14 +152,33 @@ internal class AppearanceSettings(private val activity: Activity,
         refresh()
     }
 
-    /** Pin the same preview above a scrolling settings form, retaining all live callbacks. */
-    fun takePinnedPreview(): View {
+    fun layoutWithPreview(scroll: ScrollView, configuration: Configuration): View {
+        val shortWindow = configuration.screenHeightDp < 480
+        if (shortWindow && configuration.screenWidthDp < 600) {
+            preview.layoutParams.height = dp(minOf(200, configuration.screenHeightDp / 2))
+            return scroll
+        }
+        val pinned = takePinnedPreview(configuration.screenHeightDp)
+        return LinearLayout(activity).apply {
+            if (shortWindow) {
+                orientation = LinearLayout.HORIZONTAL
+                addView(pinned, LinearLayout.LayoutParams(0, -2, 0.4f))
+                addView(scroll, LinearLayout.LayoutParams(0, -1, 0.6f))
+            } else {
+                orientation = LinearLayout.VERTICAL
+                addView(pinned, LinearLayout.LayoutParams(-1, -2))
+                addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+            }
+        }
+    }
+
+    fun takePinnedPreview(heightDp: Int = activity.resources.configuration.screenHeightDp): View {
         (previewGroup.parent as? ViewGroup)?.removeView(previewGroup)
         previewGroup.setPadding(dp(24), dp(8), dp(24), dp(8))
         previewGroup.setBackgroundColor(HaloUi.surface)
         previewBody.visibility = View.GONE
         preview.layoutParams = LinearLayout.LayoutParams(-1,
-            dp(minOf(200, (activity.resources.configuration.screenHeightDp / 3).coerceAtLeast(120))))
+            dp((heightDp / 3).coerceIn(80, 200)))
         (restart.parent as? ViewGroup)?.removeView(restart)
         preview.addView(restart, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         return previewGroup
@@ -160,17 +186,26 @@ internal class AppearanceSettings(private val activity: Activity,
 
     fun refresh() {
         if (!::preview.isInitialized) return
+        val next = PreviewConfiguration(HaloAppearance.isGtaModeEnabled(activity), HaloAppearance.actionsPerPage(activity),
+            HaloAppearance.menuSizeDp(activity), HaloAppearance.initialPosition(activity), store.catalogPreferences())
+        val dimPercent = (HaloAppearance.dimAmount(activity) * 100).roundToInt()
+        val dimChanged = dim.progress != dimPercent
         refreshing = true
-        gta.isChecked = HaloAppearance.isGtaModeEnabled(activity)
         haptics.isChecked = HaloAppearance.hapticsEnabled(activity)
-        count.text = text(R.string.page_size_current, HaloAppearance.actionsPerPage(activity))
-        size.text = text(R.string.halo_size_current, activity.resources.getStringArray(R.array.halo_size_names)[
-            HaloAppearance.MENU_SIZES.indexOf(HaloAppearance.menuSizeDp(activity))])
-        position.text = text(R.string.halo_position_current, activity.resources.getStringArray(R.array.halo_position_names)[
-            HaloAppearance.initialPosition(activity).ordinal])
-        dim.progress = (HaloAppearance.dimAmount(activity) * 100).toInt()
-        dimLabel.text = text(R.string.halo_dim_current, dim.progress)
+        dim.progress = dimPercent
+        if (displayedPreview == null) dimLabel.text = text(R.string.halo_dim_current, dimPercent)
+        gta.isChecked = next.gta
         refreshing = false
+        if (displayedPreview == next) {
+            if (dimChanged) refreshBackdrop()
+            return
+        }
+        displayedPreview = next
+        count.text = text(R.string.page_size_current, next.count)
+        size.text = text(R.string.halo_size_current, activity.resources.getStringArray(R.array.halo_size_names)[
+            HaloAppearance.MENU_SIZES.indexOf(next.size)])
+        position.text = text(R.string.halo_position_current, activity.resources.getStringArray(R.array.halo_position_names)[
+            next.position.ordinal])
         refreshPreview()
     }
 
@@ -179,7 +214,7 @@ internal class AppearanceSettings(private val activity: Activity,
         menu = RadialMenuView(activity).apply {
             gtaModeEnabled = HaloAppearance.isGtaModeEnabled(activity)
             selectedText = "https://example.com"
-            setActions(ActionStore(activity).actions())
+            setActions(store.actions())
             onActionSelected = {
                 status.text = text(R.string.halo_preview_selected, it.title)
                 beginInteractionSession()
@@ -221,19 +256,20 @@ internal class AppearanceSettings(private val activity: Activity,
     private fun reset() {
         onChanged()
         val prefs = activity.getSharedPreferences(HaloAppearance.SETTINGS_NAME, Context.MODE_PRIVATE)
-        val saved = prefs.all.filterKeys(HaloAppearance::isAppearanceKey)
+        val saved = prefs.all.filterKeys { it in HaloAppearance.resetKeys }
         HaloAppearance.reset(activity)
         refresh()
         onReset?.invoke {
             val edit = prefs.edit()
-            prefs.all.keys.filter(HaloAppearance::isAppearanceKey).forEach(edit::remove)
-            saved.forEach { (key, value) -> when (value) {
+            val restorable = saved.filterKeys { !prefs.contains(it) }
+            restorable.forEach { (key, value) -> when (value) {
                 is Boolean -> edit.putBoolean(key, value)
                 is Int -> edit.putInt(key, value)
                 is String -> edit.putString(key, value)
             } }
             edit.apply()
             refresh()
+            if (restorable.size < saved.size) status.setText(R.string.halo_undo_kept_changes)
         }
     }
 

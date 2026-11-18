@@ -1,6 +1,7 @@
 package com.actionhalo.android
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -9,8 +10,11 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
@@ -229,9 +233,10 @@ class AppearanceUxTest {
             var undo: (() -> Unit)? = null
             val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             AppearanceSettings(activity) { undo = it }.addControls(content)
-            descendants(content).filterIsInstance<Button>().single {
+            val reset = descendants(content).filterIsInstance<Button>().single {
                 it.text.toString() == activity.getString(R.string.halo_reset)
-            }.performClick()
+            }
+            reset.performClick()
             assertEquals(HaloAppearance.InitialPosition.AUTO, HaloAppearance.initialPosition(context))
             assertEquals(400, HaloAppearance.menuSizeDp(context))
             assertNotNull(undo)
@@ -240,6 +245,31 @@ class AppearanceUxTest {
             assertEquals(HaloAppearance.InitialPosition.LEFT, HaloAppearance.initialPosition(context))
             assertEquals(320, HaloAppearance.menuSizeDp(context))
             assertTrue(prefs.getBoolean("auto_popup_enabled", false))
+
+            reset.performClick()
+            HaloAppearance.setMenuSizeDp(context, 480)
+            prefs.edit().putBoolean(HaloAppearance.KEEP_AFTER_COPY_KEY, true).apply()
+            undo!!.invoke()
+            assertEquals(480, HaloAppearance.menuSizeDp(context))
+            assertEquals(HaloAppearance.InitialPosition.LEFT, HaloAppearance.initialPosition(context))
+            assertTrue(prefs.getBoolean(HaloAppearance.KEEP_AFTER_COPY_KEY, false))
+        } }
+    }
+
+    @Test fun previewDimmingShowsTheExactSavedPercentage() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario -> scenario.onActivity { activity ->
+            val content = LinearLayout(activity)
+            val settings = AppearanceSettings(activity)
+            settings.addControls(content)
+            val slider = descendants(content).filterIsInstance<SeekBar>().single()
+            for (percent in listOf(53, 59)) {
+                HaloAppearance.setDimPercent(context, percent)
+                settings.refresh()
+                assertEquals(percent, slider.progress)
+                assertTrue(descendants(content).filterIsInstance<TextView>().any {
+                    it.text.toString() == activity.getString(R.string.halo_dim_current, percent)
+                })
+            }
         } }
     }
 
@@ -272,6 +302,47 @@ class AppearanceUxTest {
         } }
     }
 
+    @Test fun returningToAppearanceKeepsTheDismissedPreviewAndPicksUpExternalChanges() {
+        val store = ActionStore(context)
+        val copy = store.requireAction("copy")
+        val saved = store.snapshot()
+        try {
+            store.setEnabled(copy.id, true)
+            ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.APPEARANCE)).use { scenario ->
+                lateinit var initial: RadialMenuView
+                scenario.onActivity { activity ->
+                    initial = descendants(activity.window.decorView).filterIsInstance<RadialMenuView>().single()
+                    assertTrue(descendants(initial).any { it.contentDescription == copy.title })
+                    initial.onDismiss!!.invoke()
+                }
+                scenario.moveToState(Lifecycle.State.CREATED)
+                HaloAppearance.setDimPercent(context, 53)
+                HaloAppearance.setHapticsEnabled(context, false)
+                scenario.moveToState(Lifecycle.State.RESUMED)
+                scenario.onActivity { activity ->
+                    val views = descendants(activity.window.decorView)
+                    assertSame(initial, views.filterIsInstance<RadialMenuView>().single())
+                    assertEquals(View.INVISIBLE, initial.visibility)
+                    assertEquals(53, views.filterIsInstance<SeekBar>().single().progress)
+                    assertFalse(views.filterIsInstance<Switch>().single { it.text == context.getText(R.string.halo_haptics) }.isChecked)
+                    assertTrue(views.filterIsInstance<Button>().single { it.text == context.getText(R.string.halo_preview_restart) }.isShown)
+                }
+                scenario.moveToState(Lifecycle.State.CREATED)
+                store.setEnabled(copy.id, false)
+                scenario.moveToState(Lifecycle.State.RESUMED)
+                scenario.onActivity { activity ->
+                    val updated = descendants(activity.window.decorView).filterIsInstance<RadialMenuView>().single()
+                    assertEquals(View.VISIBLE, updated.visibility)
+                    assertFalse(descendants(updated).any { it.contentDescription == copy.title })
+                    activity.onWindowFocusChanged(false)
+                    HaloAppearance.setGtaModeEnabled(context, false)
+                    activity.onWindowFocusChanged(true)
+                    assertFalse(descendants(activity.window.decorView).filterIsInstance<RadialMenuView>().single().gtaModeEnabled)
+                }
+            }
+        } finally { store.restoreSnapshot(saved) }
+    }
+
     @Test fun aLaterAppearanceEditInvalidatesTheResetUndo() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario -> scenario.onActivity { activity ->
             var undo: (() -> Unit)? = null
@@ -286,6 +357,59 @@ class AppearanceUxTest {
             }.isChecked = false
             assertNull(undo)
             assertFalse(HaloAppearance.isGtaModeEnabled(context))
+        } }
+    }
+
+    @Test fun returningFromAnotherAppCanStillUndoAnAppearanceReset() {
+        HaloAppearance.setMenuSizeDp(context, 320)
+        ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.APPEARANCE)).use { scenario ->
+            scenario.onActivity { activity ->
+                descendants(activity.window.decorView).filterIsInstance<Button>()
+                    .single { it.text == context.getText(R.string.halo_reset) }.performClick()
+                assertEquals(HaloAppearance.MENU_SIZE_DP, HaloAppearance.menuSizeDp(context))
+            }
+            scenario.moveToState(Lifecycle.State.CREATED)
+            HaloAppearance.setHapticsEnabled(context, false)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            scenario.onActivity { activity ->
+                val undo = descendants(activity.window.decorView).filterIsInstance<Button>()
+                    .single { it.text == context.getText(R.string.undo_change) }
+                assertTrue(undo.isShown)
+                undo.performClick()
+                assertEquals(320, HaloAppearance.menuSizeDp(context))
+                assertFalse(HaloAppearance.hapticsEnabled(context))
+            }
+        }
+    }
+
+    @Test fun shortWindowsLeaveTheFullHeightAvailableForAppearanceControls() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario -> scenario.onActivity { activity ->
+            for (width in listOf(400, 640)) {
+                val controls = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                val settings = AppearanceSettings(activity)
+                settings.addControls(controls)
+                val scroll = ScrollView(activity).apply { addView(controls) }
+                val config = Configuration(activity.resources.configuration).apply {
+                    screenWidthDp = width
+                    screenHeightDp = 240
+                }
+                val layout = settings.layoutWithPreview(scroll, config)
+                val widthPx = HaloUi.dp(activity, width)
+                val heightPx = HaloUi.dp(activity, config.screenHeightDp)
+                layout.measure(View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY))
+                layout.layout(0, 0, widthPx, heightPx)
+                assertEquals(heightPx, scroll.height)
+                assertTrue(scroll.canScrollVertically(1))
+                if (width == 400) {
+                    assertSame(scroll, layout)
+                    assertEquals(1, descendants(scroll).filterIsInstance<RadialMenuView>().size)
+                } else {
+                    assertTrue(scroll.left > 0)
+                    assertTrue(scroll.width >= widthPx / 2)
+                    assertFalse(descendants(scroll).any { it is RadialMenuView })
+                }
+            }
         } }
     }
 

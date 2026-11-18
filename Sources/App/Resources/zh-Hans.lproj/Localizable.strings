@@ -116,6 +116,7 @@
 "Per-App Overrides" = "按应用插件覆盖";
 "Review plugins disabled only in specific apps, then restore them from one place." = "查看那些只在特定应用里被禁用的插件，并在这里统一恢复。";
 "Restore" = "恢复";
+"Restore %@ in %@" = "在 %2$@ 中重新启用 %1$@";
 "No per-app plugin overrides." = "当前没有按应用禁用的插件覆盖。";
 "Filter by plugin or app" = "按插件或应用筛选";
 "No matches for the current filter." = "当前筛选条件下没有结果。";
@@ -216,6 +217,8 @@
 "Choose Icon" = "选择图标";
 "Error" = "错误";
 "The existing plugin package is unsafe or exceeds package limits." = "现有插件包不安全或超出包限制。";
+"The plugin changed or was moved. Your draft is still open. Reopen the plugin to edit its current version." = "插件已更改或移动。当前窗口保留了草稿。请重新打开插件以编辑最新版本。";
+"The selected plugin changed or was moved. Review the plugin list and try again." = "所选插件已更改或移动。请查看最新的插件列表再试。";
 "The saved plugin configuration failed final validation." = "已保存的插件配置未通过最终校验。";
 "The plugin destination is outside the managed plugin directory." = "插件目标位置超出受管理的插件目录。";
 
@@ -368,3 +371,4 @@
 "ActionHalo could not confirm the search text in Telegram." = "ActionHalo 未能确认 Telegram 中的搜索内容。";
 "The query may already have been entered. Check Telegram before trying again." = "搜索词可能已经输入，请先检查 Telegram 再决定是否重试。";
 "The plugin was written, but older copies could not be removed. Check permissions and try again.\n%@" = "插件已写入，但无法移除旧副本。请检查权限后重试。\n%@";
+"This action is no longer available. Reopen the menu to see current actions." = "这个动作已不可用。请重新打开菜单查看可用动作。";

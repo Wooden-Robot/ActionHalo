@@ -280,7 +280,10 @@ final class PluginEditorWindowTests: XCTestCase {
                 let recorder = ShortcutRecorderField(frame: .zero)
                 recorder.requiresGlobalHotkeyModifier = globalHotkey
                 var recordedCode: UInt32?
-                recorder.onKeyComboRecorded = { keyCode, _ in recordedCode = keyCode }
+                recorder.onKeyComboRecorded = { keyCode, _ in
+                    recordedCode = keyCode
+                    return true
+                }
                 XCTAssertTrue(recorder.becomeFirstResponder())
                 recorder.keyDown(with: try makeKeyDownEvent(
                     modifiers: [.control],
@@ -304,6 +307,7 @@ final class PluginEditorWindowTests: XCTestCase {
         recorder.onKeyComboRecorded = { keyCode, modifiers in
             recordedKeyCode = keyCode
             recordedModifiers = modifiers
+            return true
         }
         let event = try makeKeyDownEvent(
             modifiers: [.command, .control],
@@ -623,6 +627,20 @@ final class PluginEditorWindowTests: XCTestCase {
         XCTAssertEqual(config.name, "New")
         XCTAssertEqual(script, "new script")
         XCTAssertTrue(FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent("extra.txt").path))
+    }
+
+    func testSavingAnEditorWhoseSourceMovedKeepsTheMoveAndItsFiles() throws {
+        let config = #"{"name":"Original","identifier":"com.test.moved","action":{"type":"copy"}}"#
+        let source = try makePluginPackage(config: config)
+        let moved = source.appendingPathExtension("moved")
+        try FileManager.default.moveItem(at: source, to: moved)
+        temporaryDirectories.append(moved)
+        XCTAssertThrowsError(try PluginEditorWindow.writePluginPackageAtomically(
+            bundleURL: source, templateURL: source, configData: Data(config.utf8),
+            scriptFileName: nil, scriptContent: nil, customIconSourceURL: nil, shouldKeepCustomIcon: false
+        ))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertEqual(try String(contentsOf: moved.appendingPathComponent("Config.json"), encoding: .utf8), config)
     }
 
     func testSavingReadOnlyScriptDirectoriesPreservesSourceAndCleansBackup() throws {
@@ -1014,7 +1032,10 @@ final class PluginEditorWindowTests: XCTestCase {
             .compactMap { $0 as? ShortcutRecorderField }.first)
         XCTAssertTrue(window.makeFirstResponder(recorder))
         var recordedKeyCode: UInt32?
-        window.onHotkeyRecorded = { keyCode, _ in recordedKeyCode = keyCode }
+        window.onHotkeyRecorded = { keyCode, _ in
+            recordedKeyCode = keyCode
+            return true
+        }
 
         for (characters, keyCode): (String, UInt16) in [("\r", 0x24), ("\u{1B}", 0x35)] {
             XCTAssertTrue(window.performKeyEquivalent(with: try makeKeyDownEvent(
@@ -1029,6 +1050,28 @@ final class PluginEditorWindowTests: XCTestCase {
         )))
         XCTAssertEqual(recordedKeyCode, 0x24)
         XCTAssertEqual(recorder.rawComboString, "Option+Return")
+    }
+
+    @MainActor
+    func testRejectedHotkeyKeepsTheRecorderReadyForAnotherCombination() throws {
+        let window = HotkeyRecorderWindow()
+        defer { window.close() }
+        let recorder = try XCTUnwrap(window.initialFirstResponder as? ShortcutRecorderField)
+        XCTAssertTrue(window.makeFirstResponder(recorder))
+        var attempted: [UInt32] = []
+        window.onHotkeyRecorded = { keyCode, _ in
+            attempted.append(keyCode)
+            return keyCode != 0x07
+        }
+
+        recorder.keyDown(with: try makeKeyDownEvent(modifiers: [.option], characters: "x", keyCode: 0x07))
+        XCTAssertEqual(attempted, [0x07])
+        XCTAssertTrue(window.firstResponder === recorder)
+        XCTAssertEqual(recorder.rawComboString, "")
+
+        recorder.keyDown(with: try makeKeyDownEvent(modifiers: [.option], characters: "d", keyCode: 0x02))
+        XCTAssertEqual(attempted, [0x07, 0x02])
+        XCTAssertEqual(recorder.rawComboString, "Option+D")
     }
 }
 
@@ -1057,6 +1100,10 @@ final class PluginEditorPersistenceTests: GlobalStateTestCase {
         let (editor, plugin, saveButton, deleteButton) = try makeEditor()
         defer { editor.close() }
         let reload = expectation(forNotification: PluginManager.pluginsReloadedNotification, object: PluginManager.shared)
+        let nameField = try XCTUnwrap(editor.contentView?.subviews.compactMap { $0 as? NSTextField }
+            .first { $0.isEditable && $0.stringValue == "Persistence" })
+        nameField.stringValue = "First edit"
+        editor.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
 
         XCTAssertTrue(saveButton.sendAction(saveButton.action, to: saveButton.target))
         XCTAssertTrue(editor.isPersisting)
@@ -1064,6 +1111,7 @@ final class PluginEditorPersistenceTests: GlobalStateTestCase {
         XCTAssertFalse(deleteButton.isEnabled)
         XCTAssertFalse(editor.confirmClose { true })
         editor.deletePluginAfterConfirmation(plugin)
+        nameField.stringValue = "Later edit"
         editor.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
 
         wait(for: [reload], timeout: 5)
@@ -1073,6 +1121,11 @@ final class PluginEditorPersistenceTests: GlobalStateTestCase {
         XCTAssertTrue(saveButton.isEnabled)
         XCTAssertTrue(deleteButton.isEnabled)
         XCTAssertTrue(editor.hasUnsavedChanges)
+        XCTAssertEqual(PluginLoader.load(from: plugin.directoryURL)?.config.name, "First edit")
+        let secondSave = expectation(forNotification: PluginManager.pluginsReloadedNotification, object: PluginManager.shared)
+        XCTAssertTrue(saveButton.sendAction(saveButton.action, to: saveButton.target))
+        wait(for: [secondSave], timeout: 5)
+        XCTAssertEqual(PluginLoader.load(from: plugin.directoryURL)?.config.name, "Later edit")
     }
 
     @MainActor
@@ -1105,6 +1158,38 @@ final class PluginEditorPersistenceTests: GlobalStateTestCase {
     }
 
     @MainActor
+    func testOpenEditorPreservesTheDraftAndChangesFromAnotherWindow() async throws {
+        for changedFile in ["Config.json", "script.txt", "icon.png"] {
+            let (editor, plugin, saveButton, _) = try makeEditor(
+                actionJSON: #"{"type":"shell-script","script":"script.txt"}"#, scriptData: Data("original".utf8))
+            defer { editor.close() }
+            let nameField = try XCTUnwrap(editor.contentView?.subviews.compactMap { $0 as? NSTextField }
+                .first { $0.isEditable && $0.stringValue == "Persistence" })
+            nameField.stringValue = "My draft"
+            editor.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+            let url = plugin.directoryURL.appendingPathComponent(changedFile)
+            let updated = changedFile == "Config.json"
+                ? Data(try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: "Persistence", with: "Other edit").utf8)
+                : Data("external edit".utf8)
+            try updated.write(to: url, options: .atomic)
+            let errorShown = expectation(description: "The editor reports the changed source")
+            let timer = dismissError(containing: PluginEditorWindow.PluginPackageWriteError.sourceChanged.localizedDescription,
+                                     fulfilling: errorShown)
+            defer { timer.invalidate() }
+            if changedFile == "icon.png" {
+                editor.deletePluginAfterConfirmation(plugin)
+            } else {
+                XCTAssertTrue(saveButton.sendAction(saveButton.action, to: saveButton.target))
+            }
+            await fulfillment(of: [errorShown], timeout: 5)
+            XCTAssertTrue(editor.hasUnsavedChanges)
+            XCTAssertTrue(saveButton.isEnabled)
+            XCTAssertEqual(nameField.stringValue, "My draft")
+            XCTAssertEqual(try Data(contentsOf: url), updated)
+        }
+    }
+
+    @MainActor
     func testSaveWithReadOnlyDuplicateReportsFailureAndKeepsDraftAndBothPackages() async throws {
         let (editor, plugin, saveButton, deleteButton) = try makeEditor()
         defer { editor.close() }
@@ -1121,21 +1206,7 @@ final class PluginEditorPersistenceTests: GlobalStateTestCase {
         let errorShown = expectation(description: "The editor explains the partial save")
         let expectedMessage = "The plugin was written, but older copies could not be removed. Check permissions and try again.\n%@"
             .localized.components(separatedBy: "\n")[0]
-        let timer = Timer(timeInterval: 0.01, repeats: true) { timer in
-            MainActor.assumeIsolated {
-                guard let alertWindow = NSApp.modalWindow, let content = alertWindow.contentView else { return }
-                func labels(_ view: NSView) -> [String] {
-                    ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(labels)
-                }
-                XCTAssertTrue(labels(content).contains { $0.contains(expectedMessage) })
-                NSApp.abortModal()
-                alertWindow.orderOut(nil)
-                timer.invalidate()
-                errorShown.fulfill()
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        RunLoop.main.add(timer, forMode: .modalPanel)
+        let timer = dismissError(containing: expectedMessage, fulfilling: errorShown)
         defer { timer.invalidate() }
 
         XCTAssertTrue(saveButton.sendAction(saveButton.action, to: saveButton.target))
@@ -1273,6 +1344,26 @@ final class PluginEditorPersistenceTests: GlobalStateTestCase {
         XCTAssertEqual(iconPopUp.numberOfItems, initialItemCount)
         XCTAssertFalse(iconPopUp.itemArray.contains { $0 === previousCustomItem })
         XCTAssertEqual(iconPopUp.titleOfSelectedItem, "Custom Image".localized)
+    }
+
+    @MainActor
+    private func dismissError(containing message: String, fulfilling expectation: XCTestExpectation) -> Timer {
+        let timer = Timer(timeInterval: 0.01, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                guard let alertWindow = NSApp.modalWindow, let content = alertWindow.contentView else { return }
+                func labels(_ view: NSView) -> [String] {
+                    ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(labels)
+                }
+                XCTAssertTrue(labels(content).contains { $0.contains(message) })
+                NSApp.abortModal()
+                alertWindow.orderOut(nil)
+                timer.invalidate()
+                expectation.fulfill()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        return timer
     }
 
     @MainActor

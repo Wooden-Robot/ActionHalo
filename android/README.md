@@ -1,12 +1,18 @@
 # ActionHalo for Android
 
-ActionHalo 的原生 Android 版（当前版本 0.11.21），支持 **Android 8.0 / API 26 及以上**。使用 Kotlin 和原生 Android View，保留圆环的「点击执行」与「按住、滑动、松开执行」交互。
+ActionHalo 的原生 Android 版（当前版本 0.11.22），支持 **Android 8.0 / API 26 及以上**。使用 Kotlin 和原生 Android View，保留圆环的「点击执行」与「按住、滑动、松开执行」交互。
 
 统一提供 **Android 8.0 及以上通用 APK**，包括 vivo X200s 在内的设备无需再区分安装包架构。0.8.1 已移除浮窗翻译、ML Kit 和架构相关原生库，按架构拆包不再节省体积，因此取消分架构产物。圆环按实际窗口尺寸和屏幕密度适配，新系统 API 按版本判断并保留旧系统路径。`targetSdk 36` 不代表最低需要 Android 16，最低安装版本由 `minSdk 26` 决定，见 [Android 版本兼容规则](https://developer.android.com/guide/topics/manifest/uses-sdk-element)。
 
 通用打包不等于所有品牌和所有应用的自动弹出均已验证。跨版本模拟器回归和跳过项见[兼容回归记录](diagnostics/compatibility-regression.md)；不同厂商的无障碍、后台管理和选文菜单差异需要真机验证。保留系统选文菜单、分享和剪贴板快捷磁贴入口，兼容边界见下文「自动模式与兼容范围」。
 
 **0.9.0** 完成十项使用体验优化：按应用设置触发方式和固定动作组合；键盘避让及左右手初始位置；首页恢复入口与圆环内失败重试；配置备份；固定在外观页面上方的实时预览；动作指定打开方式；临时暂停快捷磁贴；编辑选文；删除、批量关闭和重置的短时撤销。仍提供 Android 8+ 单一通用 APK。见 [0.9.0 实现与验证](diagnostics/experience-0.9.0.md)。
+
+### 0.11.22 应用规则、外观预览与撤销
+
+圆环执行前会核对动作和来源应用的最新设置。在另一个窗口编辑规则时，会保留双方各自的修改。已删除动作的旧窗口会提示该动作已不存在。配置较多应用时，重复查询规则会复用已解析的结果。
+
+外观页在短横屏上并排显示预览和设置，窗口较窄时可整页滚动。切回应用会保留已关闭的预览，限时撤销支持系统设置的操作时长。长网址和编辑草稿在旋转屏幕后仍可继续编辑。
 
 ### 0.11.21 圆环下方序号正向显示
 
@@ -158,11 +164,11 @@ Android 8–12L / API 26–32 保留原有整体避让与空间不足时隐藏�
 
 - **触发与权限 → 按应用设置触发和动作**：为可启动的已安装应用选择“跟随全局 / 调整选区后自动弹出 / 打开圆环按钮 / 停用自动触发入口”，并配置独立的动作及固定顺序。原生选区规则仍需读取选文授权；仅提供复制菜单的应用仍需对应的 Telegram 或通用菜单兼容开关。来源无法可靠识别的分享或剪贴板手动入口使用全局动作。
 - **触发与权限 → 临时暂停自动弹出**：暂停 10 分钟或 1 小时，到期恢复，也可立即恢复。可以添加“自动弹出”快捷设置磁贴；暂停期间系统无障碍权限保持开启，分享和手动剪贴板入口仍可使用。
-- **圆环外观与触感**：实时预览固定在设置上方，可试点选、拖动、分页和关闭。调整大小、数量、遮罩、GTA 后立即更新；预览只展示动作名称，不执行搜索或复制。完整背景模糊仍以实际圆环显示为准。初始位置可选自动、左下、右下；操作开始后不因布局变化重新定位。
+- **圆环外观与触感**提供可点选、拖动、分页和关闭的实时预览。常规窗口将预览固定在设置上方，较矮的宽窗口将预览和设置并排显示，窗口又矮又窄时可以整页滚动。调整大小、数量、遮罩或 GTA 模式会立即更新预览。试用动作只显示名称，完整背景模糊以实际圆环为准。初始位置可选自动、左下或右下，开始操作后会保留当前位置。
 - **操作管理 → 动作的 ⋮ → 打开方式**：网站类动作可选择系统默认处理器或可用应用；豆瓣综合与 Telegram 提供实际支持的 App。指定浏览器无法启动时使用相同网址回退；Telegram 指定客户端失败时保留圆环提示，不构造不存在的网页搜索。豆瓣书籍和电影仍使用分类网址。
 - **操作管理 → 编辑选文**：这个新动作默认关闭，启用后可主动修正文字，再进入圆环选择搜索等动作；不会改写原应用的文字。编辑内容只在本次内存会话中保留，旋转屏幕时可继续编辑。
 - **首页 → 配置备份与恢复**：使用系统文件选择器保存或读取 JSON，导入前确认替换。包含动作、排序、启用状态、外观、应用规则及打开方式；不包含选文、剪贴板、权限同意、诊断或暂停状态。最多 1 MiB、200 个自定义动作，文件全部校验通过后才替换配置。新手机仍需自行授予系统权限。
-- **删除 / 全部停用 / 恢复默认**：提供 15 秒内存撤销。后续修改或离开当前页面会使旧撤销失效，避免覆盖新的配置；外观重置同样可撤销。
+- **删除 / 停用全部全局动作 / 恢复默认**后，默认有 15 秒可以撤销。Android 10 及以上会按系统无障碍设置延长这段时间，短暂切换应用后回到同一页面仍可撤销。停用全部全局动作后，每个应用的独立动作列表继续生效。后续动作设置优先保留，撤销外观重置时也会保留其他窗口的新更改。
 - **首页状态与失败恢复**：区分自动功能关闭、临时暂停、系统授权关闭和服务断开，并给出相应恢复或手动剪贴板入口。动作失败时保留圆环和本次选文，可明确点选重试或其他动作；焦点恢复不会自行重复执行失败的动作。
 
 键盘避让使用系统公开的窗口和 Insets 信息；无障碍浮层可识别悬浮键盘矩形，普通 Activity 遇到不报告遮挡范围的悬浮键盘仍可能无法完整避让。应用没有公开选区或标准菜单时，按应用规则也不能补出这些信息。备份由系统文件提供器读写；无效文件不会修改配置，跨偏好文件恢复遭遇进程被强制终止时不保证事务原子性。
@@ -368,16 +374,16 @@ Android Studio 可直接打开本目录。调试包输出为 `app/build/outputs/
 make android-release
 ```
 
-此命令构建正式签名 APK，并运行现有 JVM 单元测试（`testDebugUnitTest`）与 release Lint；缺少签名配置时明确失败。产物为 `android/app/build/outputs/apk/release/app-release.apk`。准备 0.11.21 发布附件时，在仓库根目录执行：
+此命令构建正式签名 APK，并运行现有 JVM 单元测试（`testDebugUnitTest`）与 release Lint；缺少签名配置时明确失败。产物为 `android/app/build/outputs/apk/release/app-release.apk`。准备 0.11.22 发布附件时，在仓库根目录执行：
 
 ```bash
 mkdir -p .build
-cp android/app/build/outputs/apk/release/app-release.apk .build/ActionHalo-0.11.21-release.apk
-"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs .build/ActionHalo-0.11.21-release.apk
-(cd .build && shasum -a 256 ActionHalo-0.11.21-release.apk > ActionHalo-0.11.21-SHA256SUMS.txt)
+cp android/app/build/outputs/apk/release/app-release.apk .build/ActionHalo-0.11.22-release.apk
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs .build/ActionHalo-0.11.22-release.apk
+(cd .build && shasum -a 256 ActionHalo-0.11.22-release.apk > ActionHalo-0.11.22-SHA256SUMS.txt)
 ```
 
-发布前提交实际构建的源码，创建对应的 `android-v0.11.21` 标签，并将 APK 和 SHA-256 文件作为 `Android 0.11.21` 的附件。发布时指定 `--latest=false`，详见上方「独立版本与发布」。后续版本同步更新版本号、`versionCode`、标签及附件文件名；应用只识别已发布、非预发布版本中的匹配 APK。
+发布前提交实际构建的源码，创建对应的 `android-v0.11.22` 标签，并将 APK 和 SHA-256 文件作为 `Android 0.11.22` 的附件。发布时指定 `--latest=false`，详见上方「独立版本与发布」。后续版本同步更新版本号、`versionCode`、标签及附件文件名；应用只识别已发布、非预发布版本中的匹配 APK。
 
 **从 debug 包切换到正式版：**先在应用中导出配置备份，再卸载 debug 版，安装正式版并导入备份。两个包的应用 ID 相同、签名不同，不能直接覆盖安装。卸载会清除应用本地数据；后续使用同一正式签名且版本号有效的更新可覆盖安装。
 
@@ -410,6 +416,8 @@ JVM 测试覆盖 URL 编码和协议限制、选文长度边界、普通/GTA 圆
 
 Android and macOS versions advance independently: Android uses `versionName` / `versionCode` in `app/build.gradle.kts` and `android-vX.Y.Z` release tags; macOS retains its `Info.plist` versions and `vX.Y.Z` tags. Android updates require matching tag, APK and download-path versions. Publish Android releases with `--latest=false` to keep the repository Latest entry available for the existing macOS download and Sparkle feed.
 
+Version **0.11.22** rechecks actions against the latest app rules before execution, preserves independent rule edits from other windows, and speeds up repeated rule lookups. The appearance preview adapts to short windows and keeps its state when you return. Undo respects the system accessibility timeout, and long URL drafts survive rotation.
+
 Version **0.11.21** flips the lower-half GTA slot numbers upright while preserving their tangential placement. Tests cover number orientation for 1–16 actions across the shared wheel renderer; physical-device font spacing remains unverified.
 
 Version **0.9.1** adds per-action active app scopes: All apps, Only selected apps, or All except selected apps. Configure them from an action’s overflow menu. Scopes filter the source app, take precedence over per-app action lists, and are included in backups and undo. Only-selected actions are hidden when the source cannot be reliably identified. Existing settings default to All apps.
@@ -428,7 +436,7 @@ Version **0.8.1** removes the floating translator, language identification and M
 
 Version 0.8.0 introduced separate Home, Actions, Appearance, Triggers, Diagnostics and About pages, five halo sizes, 0–80% dimming, shared haptics and appearance reset. These remain available. About checks public GitHub Android APK releases manually, keeps debug/release channels separate and opens downloads in the browser.
 
-Native Android 8.0+ edition, version **0.11.21**. Select text in a supported app and choose **ActionHalo** from the selection menu, or share plain text to it. The first non-pager touch keeps the wheel in place when inside it; only a first touch outside the wheel moves its center under the finger. Later touches keep the center fixed. Move around it to select and release to execute; tap or return to the center before release to dismiss. After the first non-pager touch, a stationary touch more than 32 dp beyond the visible outer edge dismisses on release. Moving more than 32 dp beyond the visible outer edge clears the action preview; releasing there closes without executing. Moving back within this limit restores selection. Reopening allows a new first-touch anchor. Home offers a text playground and navigation. Manage action toggles and custom HTTP(S) URL templates containing `{text}` under Actions. Enabled actions are no longer capped at eight: choose 6, 8, 12 or 16 per page under Appearance (default eight), with paging arrows below. Standard mode shows icons only; dragging over an action reveals its full title in the center. New custom actions are enabled and added to later pages when needed. See the [0.7.0 PC parity record](diagnostics/pc-parity-0.7.0.md).
+Native Android 8.0+ edition, version **0.11.22**. Select text in a supported app and choose **ActionHalo** from the selection menu, or share plain text to it. The first non-pager touch keeps the wheel in place when inside it; only a first touch outside the wheel moves its center under the finger. Later touches keep the center fixed. Move around it to select and release to execute; tap or return to the center before release to dismiss. After the first non-pager touch, a stationary touch more than 32 dp beyond the visible outer edge dismisses on release. Moving more than 32 dp beyond the visible outer edge clears the action preview; releasing there closes without executing. Moving back within this limit restores selection. Reopening allows a new first-touch anchor. Home offers a text playground and navigation. Manage action toggles and custom HTTP(S) URL templates containing `{text}` under Actions. Enabled actions are no longer capped at eight: choose 6, 8, 12 or 16 per page under Appearance (default eight), with paging arrows below. Standard mode shows icons only; dragging over an action reveals its full title in the center. New custom actions are enabled and added to later pages when needed. See the [0.7.0 PC parity record](diagnostics/pc-parity-0.7.0.md).
 
 Android 8.0+ builds provide one universal APK, including for vivo X200s. Per-ABI packages are no longer produced because the native translation libraries have been removed. Installation eligibility does not establish automatic-selection compatibility with every OEM or source app; see the [compatibility regression record](diagnostics/compatibility-regression.md) for tested emulators and exclusions. The selection-menu, share and Quick Settings entries remain available as alternatives.
 

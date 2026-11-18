@@ -143,13 +143,9 @@ final class PerAppOverridesWindow: NSWindowController, NSTableViewDelegate, NSTa
         super.showWindow(sender)
     }
 
-    func refreshIfVisible() {
+    @objc private func handlePluginsReloaded() {
         guard window?.isVisible == true else { return }
         loadData()
-    }
-
-    @objc private func handlePluginsReloaded() {
-        refreshIfVisible()
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
@@ -199,21 +195,27 @@ final class PerAppOverridesWindow: NSWindowController, NSTableViewDelegate, NSTa
         let restoreButton = NSButton(frame: NSRect(x: 396, y: 10, width: 70, height: 24))
         restoreButton.bezelStyle = .rounded
         restoreButton.title = "Restore".localized
+        restoreButton.setAccessibilityLabel(String(format: "Restore %@ in %@".localized, item.pluginName, item.appName))
         restoreButton.target = self
         restoreButton.action = #selector(restoreClicked(_:))
-        restoreButton.tag = row
         cell.addSubview(restoreButton)
 
         return cell
     }
 
     @objc private func restoreClicked(_ sender: NSButton) {
-        let row = sender.tag
-        guard row >= 0 && row < filteredRows.count else { return }
+        let row = tableView.row(for: sender)
+        guard filteredRows.indices.contains(row) else { return }
 
         let item = filteredRows[row]
+        let hadFocus = window?.firstResponder === sender
         PluginManager.shared.clearPerAppOverride(pluginID: item.pluginID, forAppBundleID: item.appBundleID)
-        loadData()
+        if hadFocus {
+            let nextCell = filteredRows.isEmpty ? nil : tableView.view(
+                atColumn: 0, row: min(row, filteredRows.count - 1), makeIfNecessary: true
+            )
+            window?.makeFirstResponder(nextCell?.subviews.first { $0 is NSButton } ?? searchField)
+        }
     }
 
     func controlTextDidChange(_ obj: Notification) {

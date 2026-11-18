@@ -23,7 +23,11 @@ internal class DisabledAppsSettings(private val activity: Activity) {
 
     internal fun showDraft(draft: Bundle?, onSaved: () -> Unit = {}): AlertDialog {
         val store = AppRulesStore(activity)
-        val selected = (draft?.getStringArrayList("selected") ?: store.disabledPackages().toList()).toMutableSet()
+        val initial = store.disabledPackages()
+        val selected = draft?.getStringArrayList("selected")?.toMutableSet() ?: initial.toMutableSet().apply {
+            removeAll(draft?.getStringArrayList("enable").orEmpty().toSet())
+            addAll(draft?.getStringArrayList("disable").orEmpty())
+        }
         val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         @Suppress("DEPRECATION")
         val installed = activity.packageManager.queryIntentActivities(query, 0)
@@ -101,7 +105,7 @@ internal class DisabledAppsSettings(private val activity: Activity) {
             .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.save, null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                try { store.setDisabledPackages(selected) }
+                try { store.updateDisabledPackages(disable = selected - initial, enable = initial - selected) }
                 catch (_: IllegalArgumentException) {
                     status.setText(R.string.disabled_apps_invalid)
                     return@setOnClickListener
@@ -114,7 +118,8 @@ internal class DisabledAppsSettings(private val activity: Activity) {
         }
         dialog.show()
         AppSettingsDrafts.track(activity, dialog, "disabled") { Bundle().apply {
-            putStringArrayList("selected", ArrayList(selected))
+            putStringArrayList("disable", ArrayList(selected - initial))
+            putStringArrayList("enable", ArrayList(initial - selected))
             putString("query", search.text.toString())
             putBoolean("onlySelected", onlySelected.isChecked)
         } }

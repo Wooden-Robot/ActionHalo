@@ -2,7 +2,36 @@ import XCTest
 @testable import ActionHalo
 
 @MainActor
-final class StatusBarControllerTests: XCTestCase {
+func makeTestMenuController() throws -> StatusBarController {
+    let suite = UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let controller = StatusBarController()
+    let driver = UpdateCheckerTests.FakeUpdateDriver(automaticallyChecksForUpdates: false)
+    controller.updateChecker = UpdateChecker(driver: driver, defaults: defaults)
+    controller.setup()
+    return controller
+}
+
+@MainActor
+final class StatusBarControllerTests: GlobalStateTestCase {
+    func testExcludeCommandAppliesToTheApplicationNamedInTheMenu() throws {
+        isolateStandardUserDefaults(keys: [AppExclusionStore.defaultsKey])
+        let controller = try makeTestMenuController()
+        let bundleID = "com.test.menu-target.\(UUID().uuidString)"
+        controller.updateCurrentAppItems(name: "Fixture Reader", bundleID: bundleID)
+        let menu = try XCTUnwrap(controller.mainMenu)
+        let item = try XCTUnwrap(menu.item(withTitle: String(format: "Disable in %@".localized, "Fixture Reader")))
+        _ = try XCTUnwrap(item.representedObject)
+        menu.performActionForItem(at: menu.index(of: item))
+        XCTAssertTrue(AppExclusionStore.isExcluded(bundleID))
+        menu.performActionForItem(at: menu.index(of: item))
+        XCTAssertTrue(AppExclusionStore.isExcluded(bundleID))
+        controller.updateCurrentAppItems(name: nil, bundleID: nil)
+        XCTAssertTrue(item.isHidden)
+        XCTAssertNil(item.representedObject)
+    }
+
     func testHotkeyRegistrationFailureIsPresentedAndSuccessfulRegistrationStaysQuiet() {
         let controller = StatusBarController()
         var alerts: [NSAlert] = []

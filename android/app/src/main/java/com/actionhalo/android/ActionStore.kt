@@ -7,6 +7,7 @@ import java.util.UUID
 
 /** Stores action configuration only. Selected or shared text is never persisted. */
 class ActionStore(private val context: Context, initializeDefaults: Boolean = true) {
+    internal class UnknownActionException(message: String) : IllegalArgumentException(message)
     enum class AppScopeMode { ALL, ONLY, EXCEPT }
     data class AppScope(val mode: AppScopeMode = AppScopeMode.ALL, val packages: List<String> = emptyList()) {
         fun allows(packageName: String?): Boolean = when (mode) {
@@ -14,8 +15,20 @@ class ActionStore(private val context: Context, initializeDefaults: Boolean = tr
             AppScopeMode.ONLY -> packageName != null && packageName in packages
             AppScopeMode.EXCEPT -> packageName == null || packageName !in packages
         }
+
+        internal fun applyingEdits(original: AppScope, edited: AppScope): AppScope? {
+            val before = original.packages.toSet()
+            val after = edited.packages.toSet()
+            val current = packages.toSet()
+            if (edited.mode == original.mode && after == before) return this
+            if (mode == edited.mode && current == after) return this
+            if (mode == original.mode && current == before) return edited
+            if (mode != original.mode || edited.mode != original.mode) return null
+            val merged = (current - (before - after)) + (after - before)
+            return if (merged.isEmpty()) null else AppScope(mode, merged.sorted())
+        }
     }
-    private val preferences = context.getSharedPreferences("halo_actions", Context.MODE_PRIVATE)
+    private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
     init {
         // Adding a built-in on upgrade must not displace a user's existing eighth action.
@@ -29,20 +42,30 @@ class ActionStore(private val context: Context, initializeDefaults: Boolean = tr
 
     internal fun defaultTitle(id: String): String? = defaults().find { it.id == id }?.title
 
-    fun allActions(): List<HaloAction> {
-        val edits = builtinEdits().associateBy { it.id }
-        val actions = (defaults().map { edits[it.id]?.copy(symbol = it.symbol) ?: it } + customActions())
-            .associateBy { it.id }.toMutableMap()
+    fun allActions(): List<HaloAction> = orderedActions(builtinEdits(), customActions())
+
+    private fun orderedActions(builtInEdits: List<HaloAction>, custom: List<HaloAction>): List<HaloAction> {
+        val edits = builtInEdits.associateBy { it.id }
+        val actions = (defaults().map { edits[it.id]?.copy(symbol = it.symbol) ?: it } + custom)
+            .associateByTo(LinkedHashMap()) { it.id }
         return savedOrder().mapNotNull { actions.remove(it) } + actions.values
     }
 
-    fun actions(): List<HaloAction> = allActions()
-        .filter { preferences.getBoolean(enabledKey(it.id), defaultEnabled(it.id)) }
+    fun actions(): List<HaloAction> = enabledActions(allActions())
+
+    internal fun catalogPreferences(): Map<String, *> = preferences.all - APP_SCOPES
+
+    internal fun enabledActions(catalog: List<HaloAction>): List<HaloAction> = catalog.filter {
+        preferences.getBoolean(enabledKey(it.id), defaultEnabled(it.id))
+    }
 
     fun isEnabled(id: String): Boolean = actions().any { it.id == id }
 
+    internal fun requireAction(id: String): HaloAction = allActions().firstOrNull { it.id == id }
+        ?: throw UnknownActionException(context.getString(R.string.action_unknown))
+
     fun setEnabled(id: String, enabled: Boolean) {
-        require(allActions().any { it.id == id }) { context.getString(R.string.action_unknown) }
+        requireAction(id)
         preferences.edit().putBoolean(enabledKey(id), enabled).apply()
     }
 
@@ -65,7 +88,7 @@ class ActionStore(private val context: Context, initializeDefaults: Boolean = tr
 
     internal fun setAppScope(id: String, scope: AppScope) {
         val ids = allActions().map { it.id }.toSet()
-        require(isAppScopeActionId(id, ids)) { context.getString(R.string.action_unknown) }
+        if (!isAppScopeActionId(id, ids)) throw UnknownActionException(context.getString(R.string.action_unknown))
         val encoded = encodeAppScope(scope)
         decodeAppScope(encoded)
         val scopes = appScopes()
@@ -82,11 +105,14 @@ class ActionStore(private val context: Context, initializeDefaults: Boolean = tr
 
     /** Configuration only, also used for short-lived in-memory undo. */
     internal fun snapshot(): JSONObject = JSONObject().apply {
-        put("custom", JSONArray(encodeActions(customActions())))
-        put("edits", JSONArray(encodeActions(builtinEdits())))
-        put("order", JSONArray(allActions().map { it.id }))
+        val custom = customActions()
+        val edits = builtinEdits()
+        val actions = orderedActions(edits, custom)
+        put("custom", encodeActions(custom))
+        put("edits", encodeActions(edits))
+        put("order", JSONArray(actions.map { it.id }))
         put("enabled", JSONObject().apply {
-            allActions().forEach { put(it.id, preferences.getBoolean(enabledKey(it.id), defaultEnabled(it.id))) }
+            actions.forEach { put(it.id, preferences.getBoolean(enabledKey(it.id), defaultEnabled(it.id))) }
         })
         put("appScopes", appScopes())
     }
@@ -191,15 +217,15 @@ class ActionStore(private val context: Context, initializeDefaults: Boolean = tr
             HaloAction("custom:${UUID.randomUUID()}", title, "↗", ActionType.URL), title, template, icon,
         )
         preferences.edit()
-            .putString(CUSTOM_ACTIONS, encodeActions(customActions() + action))
+            .putString(CUSTOM_ACTIONS, encodeActions(customActions() + action).toString())
             .putBoolean(enabledKey(action.id), true)
             .apply()
         return action
     }
 
     fun editAction(id: String, title: String, template: String, icon: String? = null): HaloAction {
-        val original = allActions().find { it.id == id }
-        require(original != null && canEdit(original)) { context.getString(R.string.action_unknown) }
+        val original = requireAction(id)
+        require(canEdit(original)) { context.getString(R.string.action_unknown) }
         val action = editedAction(original, title, template, icon)
         val custom = id.startsWith("custom:")
         val saved = if (custom) customActions() else builtinEdits()
@@ -207,7 +233,7 @@ class ActionStore(private val context: Context, initializeDefaults: Boolean = tr
             else saved + action
         preferences.edit()
             .putString(if (custom) CUSTOM_ACTIONS else BUILTIN_EDITS,
-                encodeActions(updated))
+                encodeActions(updated).toString())
             .apply()
         return action
     }
@@ -216,7 +242,7 @@ class ActionStore(private val context: Context, initializeDefaults: Boolean = tr
         val custom = customActions()
         if (custom.none { it.id == id }) return false
         preferences.edit()
-            .putString(CUSTOM_ACTIONS, encodeActions(custom.filterNot { it.id == id }))
+            .putString(CUSTOM_ACTIONS, encodeActions(custom.filterNot { it.id == id }).toString())
             .putString(ACTION_ORDER, encodeOrder(allActions().filterNot { it.id == id }))
             .putString(APP_SCOPES, appScopes().apply { remove(id) }.toString())
             .remove(enabledKey(id))
@@ -255,6 +281,7 @@ class ActionStore(private val context: Context, initializeDefaults: Boolean = tr
         return try {
             val encoded = preferences.getString(key, null) ?: return emptyList()
             val array = JSONArray(encoded)
+            val seen = mutableSetOf<String>()
             buildList {
                 for (index in 0 until array.length()) {
                     val item = array.optJSONObject(index) ?: continue
@@ -262,7 +289,7 @@ class ActionStore(private val context: Context, initializeDefaults: Boolean = tr
                     val title = item.optString("title")
                     val template = item.optString("template")
                     if (!acceptsId(id) || title.isBlank() ||
-                        !ActionUrls.validateTemplate(template) || any { it.id == id }
+                        !ActionUrls.validateTemplate(template) || !seen.add(id)
                     ) continue
                     val icon = item.optString("icon").takeIf { it in ActionIcons.options.keys }
                     add(HaloAction(id, title, "↗", ActionType.URL, template, icon))
@@ -320,7 +347,7 @@ class ActionStore(private val context: Context, initializeDefaults: Boolean = tr
 
     private fun encodeOrder(actions: List<HaloAction>): String = JSONArray(actions.map { it.id }).toString()
 
-    private fun encodeActions(actions: List<HaloAction>): String = JSONArray().apply {
+    private fun encodeActions(actions: List<HaloAction>): JSONArray = JSONArray().apply {
         actions.forEach { action ->
             put(JSONObject().apply {
                 put("id", action.id)
@@ -329,12 +356,13 @@ class ActionStore(private val context: Context, initializeDefaults: Boolean = tr
                 put("icon", action.icon)
             })
         }
-    }.toString()
+    }
 
     private fun enabledKey(id: String) = "enabled_$id"
     private fun defaultEnabled(id: String) = id !in OPTIONAL_SEARCHES
 
     companion object {
+        internal const val PREFERENCES = "halo_actions"
         private const val LEGACY_ACTION_LIMIT = 8
         private val OPTIONAL_SEARCHES = setOf("douban_book", "douban_movie", "neodb", "neodb_book", "github", "telegram", "edit_text")
         private const val CUSTOM_ACTIONS = "custom_actions"

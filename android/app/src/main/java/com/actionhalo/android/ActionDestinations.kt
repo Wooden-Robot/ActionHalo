@@ -13,7 +13,7 @@ import java.util.UUID
 /** Explicit user choices only; no app usage or selected text is stored. */
 internal class ActionDestinations(private val context: Context) {
     internal class RouteLimitException : IllegalArgumentException()
-    private val preferences = context.getSharedPreferences("action_destinations", Context.MODE_PRIVATE)
+    private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
     fun route(id: String): String? = snapshot().optString(id).takeIf { it.isNotEmpty() }
 
     fun setRoute(id: String, route: String?) {
@@ -28,6 +28,7 @@ internal class ActionDestinations(private val context: Context) {
     }
 
     private fun validatedRoutes(id: String, route: String?, ids: Set<String>): JSONObject {
+        if (id !in ids) throw ActionStore.UnknownActionException(context.getString(R.string.action_unknown))
         val saved = snapshot()
         saved.keys().asSequence().toList().filterNot { it in ids }.forEach(saved::remove)
         if (route == null) saved.remove(id) else saved.put(id, route)
@@ -96,8 +97,11 @@ internal class ActionDestinations(private val context: Context) {
                 try { setRoute(action.id, keys[index]) }
                 catch (failure: IllegalArgumentException) {
                     (dialog as AlertDialog).listView.setItemChecked(keys.indexOf(route(action.id)).coerceAtLeast(0), true)
-                    status.text = if (failure is RouteLimitException) context.getString(R.string.destination_limit_reached, MAX_ROUTES)
-                        else context.getString(R.string.destination_save_failed)
+                    status.text = when (failure) {
+                        is RouteLimitException -> context.getString(R.string.destination_limit_reached, MAX_ROUTES)
+                        is ActionStore.UnknownActionException -> context.getString(R.string.action_unknown)
+                        else -> context.getString(R.string.destination_save_failed)
+                    }
                     status.visibility = View.VISIBLE
                     return@setSingleChoiceItems
                 }
@@ -107,6 +111,7 @@ internal class ActionDestinations(private val context: Context) {
     }
 
     companion object {
+        internal const val PREFERENCES = "action_destinations"
         internal const val MAX_ROUTES = 512
         fun supports(action: HaloAction) = action.type !in setOf(ActionType.COPY, ActionType.SHARE, ActionType.EDIT_TEXT)
         internal fun validPackage(value: String) = value.length in 3..255 &&

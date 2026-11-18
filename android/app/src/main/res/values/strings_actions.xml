@@ -9,6 +9,7 @@
     <string name="action_baidu">Baidu</string>
     <string name="action_unknown">This action no longer exists.</string>
     <string name="actions_changed">Actions have changed. Choose again.</string>
+    <string name="action_undo_changed">Action settings changed after this operation. Your newer changes were kept.</string>
     <string name="action_title_required">Enter a name for this action.</string>
     <string name="action_invalid_template">Use an HTTP or HTTPS URL with {text} in its path or query, for example https://www.google.com/search?q={text}.</string>
     <string name="action_invalid_url">Select an HTTP or HTTPS link, or a domain such as example.com.</string>

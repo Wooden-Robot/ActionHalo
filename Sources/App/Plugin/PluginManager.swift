@@ -122,9 +122,13 @@ final class PluginManager: Sendable {
 
     enum PluginMutationError: LocalizedError, Sendable {
         case busy
+        case selectionChanged
 
         var errorDescription: String? {
-            "Another plugin operation is in progress. Please try again shortly.".localized
+            switch self {
+            case .busy: return "Another plugin operation is in progress. Please try again shortly.".localized
+            case .selectionChanged: return "The selected plugin changed or was moved. Review the plugin list and try again.".localized
+            }
         }
     }
 
@@ -870,15 +874,17 @@ final class PluginManager: Sendable {
     /// Get enabled plugins that should be shown in the menu for the app context.
     /// Text-specific filters are evaluated later so mismatched plugins can remain visible but disabled.
     func presentationPlugins(appBundleID: String?) -> [Plugin] {
-        orderedPluginsForDisplay().filter { plugin in
-            plugin.isEnabled && isPluginEnabled(plugin.id, forAppBundleID: appBundleID)
+        let disabled = disabledPluginSet(forAppBundleID: appBundleID)
+        return orderedPluginsForDisplay().filter { plugin in
+            plugin.isEnabled && !disabled.contains(plugin.id)
         }
     }
 
     func visibilityDiagnostics(for text: String, appBundleID: String?) -> [PluginVisibilityDiagnostic] {
-        orderedPluginsForDisplay().map { plugin in
+        let disabled = disabledPluginSet(forAppBundleID: appBundleID)
+        return orderedPluginsForDisplay().map { plugin in
             var diagnostic = plugin.visibilityDiagnostic(text: text, appBundleID: appBundleID)
-            if let appBundleID, plugin.isEnabled, !isPluginEnabled(plugin.id, forAppBundleID: appBundleID) {
+            if let appBundleID, plugin.isEnabled, disabled.contains(plugin.id) {
                 diagnostic = PluginVisibilityDiagnostic(
                     plugin: plugin,
                     reasons: [.disabledForApp(appBundleID)] + diagnostic.reasons
@@ -899,39 +905,44 @@ final class PluginManager: Sendable {
     }
 
     func isPluginEnabled(_ identifier: String, forAppBundleID appBundleID: String?) -> Bool {
-        guard let appBundleID else { return true }
-        let disabledByApp = perAppDisabledPlugins()[appBundleID] ?? []
-        return !disabledByApp.contains(identifier)
+        !disabledPluginSet(forAppBundleID: appBundleID).contains(identifier)
     }
 
     func setPluginEnabled(_ identifier: String, enabled: Bool, forAppBundleID appBundleID: String) {
+        let key = AppExclusionStore.canonicalBundleID(appBundleID)
+        guard !key.isEmpty else { return }
         var allOverrides = perAppDisabledPlugins()
-        var disabledByApp = allOverrides[appBundleID] ?? []
+        var group = allOverrides[key] ?? AppOverrides(bundleID: appBundleID)
 
         if enabled {
-            disabledByApp.removeAll { $0 == identifier }
-        } else if !disabledByApp.contains(identifier) {
-            disabledByApp.append(identifier)
-        }
-
-        if disabledByApp.isEmpty {
-            allOverrides.removeValue(forKey: appBundleID)
+            group.pluginIDs.remove(identifier)
         } else {
-            allOverrides[appBundleID] = disabledByApp.sorted()
+            group.pluginIDs.insert(identifier)
         }
-
-        UserDefaults.standard.set(allOverrides, forKey: Self.perAppDisabledPluginsKey)
+        allOverrides[key] = group.pluginIDs.isEmpty ? nil : group
+        let saved = Dictionary(uniqueKeysWithValues: allOverrides.values.map { ($0.bundleID, $0.pluginIDs.sorted()) })
+        UserDefaults.standard.set(saved, forKey: Self.perAppDisabledPluginsKey)
         NotificationCenter.default.post(name: PluginManager.pluginsReloadedNotification, object: self)
     }
 
-    func disabledPluginIDs(forAppBundleID appBundleID: String) -> [String] {
-        perAppDisabledPlugins()[appBundleID] ?? []
+    func disabledPluginIDs(forAppBundleID appBundleID: String?) -> [String] {
+        disabledPluginSet(forAppBundleID: appBundleID).sorted()
+    }
+
+    func disabledPluginSet(forAppBundleID appBundleID: String?) -> Set<String> {
+        guard let appBundleID else { return [] }
+        let key = AppExclusionStore.canonicalBundleID(appBundleID)
+        return perAppDisabledPlugins(matching: key)[key]?.pluginIDs ?? []
+    }
+
+    var perAppOverrideCount: Int {
+        perAppDisabledPlugins().values.reduce(0) { $0 + $1.pluginIDs.count }
     }
 
     func allPerAppDisabledPluginOverrides() -> [PerAppPluginOverride] {
-        perAppDisabledPlugins()
-            .flatMap { appBundleID, pluginIDs in
-                pluginIDs.map { PerAppPluginOverride(appBundleID: appBundleID, pluginID: $0) }
+        perAppDisabledPlugins().values
+            .flatMap { group in
+                group.pluginIDs.map { PerAppPluginOverride(appBundleID: group.bundleID, pluginID: $0) }
             }
             .sorted {
                 if $0.pluginID == $1.pluginID {
@@ -1194,8 +1205,23 @@ final class PluginManager: Sendable {
         return Self.orderedPlugins(plugins, savedOrder: savedOrder)
     }
 
-    private func perAppDisabledPlugins() -> [String: [String]] {
-        UserDefaults.standard.dictionary(forKey: Self.perAppDisabledPluginsKey) as? [String: [String]] ?? [:]
+    private struct AppOverrides {
+        var bundleID: String
+        var pluginIDs = Set<String>()
+    }
+
+    private func perAppDisabledPlugins(matching requestedKey: String? = nil) -> [String: AppOverrides] {
+        let saved = UserDefaults.standard.dictionary(forKey: Self.perAppDisabledPluginsKey) as? [String: [String]] ?? [:]
+        var groups: [String: AppOverrides] = [:]
+        for (bundleID, ids) in saved {
+            let key = AppExclusionStore.canonicalBundleID(bundleID)
+            guard !key.isEmpty, requestedKey == nil || requestedKey == key else { continue }
+            var group = groups[key] ?? AppOverrides(bundleID: bundleID)
+            group.bundleID = min(group.bundleID, bundleID)
+            group.pluginIDs.formUnion(ids)
+            groups[key] = group
+        }
+        return groups
     }
 
     func userPluginURL(for identifier: String) -> URL? {
@@ -1275,7 +1301,7 @@ final class PluginManager: Sendable {
         return sameFileURL(url, preservedURL)
     }
     
-    func deletePlugin(_ plugin: Plugin) throws {
+    func deletePlugin(_ plugin: Plugin, expectingUserOverride: Bool? = nil) throws {
         // Core defaults cannot be deleted
         if PluginManager.coreDefaultPluginIDs.contains(plugin.id) {
             return
@@ -1289,6 +1315,9 @@ final class PluginManager: Sendable {
             inside: userPluginsURL
         ) ? plugin.directoryURL : nil
         let userOverrideURL = actualUserPluginURL ?? userPluginURL(for: plugin.id)
+        if let expectingUserOverride, expectingUserOverride != (userOverrideURL != nil) {
+            throw PluginMutationError.selectionChanged
+        }
 
         if let userOverrideURL,
            Self.isPluginDirectory(userOverrideURL, inside: userPluginsURL) {
@@ -1296,6 +1325,13 @@ final class PluginManager: Sendable {
             // packages too, otherwise deleting it merely reveals another copy.
             // Refresh even after partial failure so the catalog matches disk.
             defer { reloadPlugins() }
+            if actualUserPluginURL != nil {
+                let current = PluginLoader.load(from: userOverrideURL)
+                // A legacy record with an invalid identifier can still remove its own unreadable package.
+                if current?.config != plugin.config, current != nil || Self.pluginIdentifierValidationMessage(plugin.id) == nil {
+                    throw PluginMutationError.selectionChanged
+                }
+            }
             if let error = removeDuplicateUserPlugins(for: plugin.id, keeping: userOverrideURL) {
                 throw error
             }

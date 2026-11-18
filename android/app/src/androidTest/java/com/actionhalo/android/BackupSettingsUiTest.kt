@@ -100,6 +100,47 @@ class BackupSettingsUiTest {
         }
     }
 
+    @Test fun aSecondImportRequiresReviewingItsOwnRestorePoint() {
+        val engine = ConfigurationBackup(context)
+        val actions = ActionStore(context)
+        fun settingsNamed(name: String): JSONObject {
+            actions.editAction("google", name, "https://example.com/?q={text}")
+            return JSONObject(engine.export())
+        }
+        val newest = settingsNamed("Newest configuration")
+        val middle = settingsNamed("Middle configuration")
+        settingsNamed("Originally reviewed configuration")
+        engine.restoreWithUndo(middle)
+        ActivityScenario.launch(BackupSettingsActivity::class.java).use { scenario ->
+            fun reviewRestorePoint() {
+                scenario.onActivity { activity ->
+                    descendants(activity.window.decorView).filterIsInstance<Button>().single {
+                        it.text == context.getString(R.string.backup_ux_restore_previous)
+                    }.performClick()
+                }
+                awaitPreview(scenario)
+            }
+            reviewRestorePoint()
+            scenario.onActivity { assertTrue(dialogText(dialog(it)).contains("Originally reviewed configuration")) }
+            ConfigurationBackup(context).restoreWithUndo(newest)
+            scenario.onActivity { dialog(it).getButton(AlertDialog.BUTTON_POSITIVE).performClick() }
+            awaitIdle(scenario)
+            assertTrue("A stale confirmation must preserve the newer import", engine.changes(newest).isEmpty)
+            scenario.onActivity { activity ->
+                assertTrue(descendants(activity.window.decorView).filterIsInstance<TextView>().any {
+                    it.text == context.getString(R.string.backup_ux_restore_changed)
+                })
+            }
+            reviewRestorePoint()
+            scenario.onActivity {
+                assertTrue(dialogText(dialog(it)).contains("Middle configuration"))
+                dialog(it).getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            }
+            awaitIdle(scenario)
+            assertTrue(engine.changes(middle).isEmpty)
+        }
+    }
+
     @Test fun compactBackupPageRecreationKeepsTheVisibleExplanation() {
         val application = context.applicationContext as Application
         val compactWindow = object : Application.ActivityLifecycleCallbacks {

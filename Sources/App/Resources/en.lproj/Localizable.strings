@@ -116,6 +116,7 @@
 "Per-App Overrides" = "Per-App Overrides";
 "Review plugins disabled only in specific apps, then restore them from one place." = "Review plugins disabled only in specific apps, then restore them from one place.";
 "Restore" = "Restore";
+"Restore %@ in %@" = "Restore %1$@ in %2$@";
 "No per-app plugin overrides." = "No per-app plugin overrides.";
 "Filter by plugin or app" = "Filter by plugin or app";
 "No matches for the current filter." = "No matches for the current filter.";
@@ -216,6 +217,8 @@
 "Choose Icon" = "Choose Icon";
 "Error" = "Error";
 "The existing plugin package is unsafe or exceeds package limits." = "The existing plugin package is unsafe or exceeds package limits.";
+"The plugin changed or was moved. Your draft is still open. Reopen the plugin to edit its current version." = "The plugin changed or was moved. Your draft is still open. Reopen the plugin to edit its current version.";
+"The selected plugin changed or was moved. Review the plugin list and try again." = "The selected plugin changed or was moved. Review the plugin list and try again.";
 "The saved plugin configuration failed final validation." = "The saved plugin configuration failed final validation.";
 "The plugin destination is outside the managed plugin directory." = "The plugin destination is outside the managed plugin directory.";
 
@@ -378,3 +381,4 @@
 "ActionHalo could not confirm the search text in Telegram." = "ActionHalo could not confirm the search text in Telegram.";
 "The query may already have been entered. Check Telegram before trying again." = "The query may already have been entered. Check Telegram before trying again.";
 "The plugin was written, but older copies could not be removed. Check permissions and try again.\n%@" = "The plugin was written, but older copies could not be removed. Check permissions and try again.\n%@";
+"This action is no longer available. Reopen the menu to see current actions." = "This action is no longer available. Reopen the menu to see current actions.";

@@ -277,11 +277,8 @@ final class HotkeyManager {
             if status == noErr {
                 let identifier = hotkeyID.id
                 DispatchQueue.main.async {
-                    if identifier == 1 {
-                        HotkeyManager.shared.onHotkeyPressed?()
-                    } else if identifier == 2 {
-                        HotkeyManager.shared.onToggleHotkeyPressed?()
-                    }
+                    let keyWindow = NSApp?.isActive == true ? NSApp.keyWindow : nil
+                    HotkeyManager.shared.dispatchHotkey(identifier, keyWindow: keyWindow)
                 }
             }
             return noErr
@@ -289,6 +286,19 @@ final class HotkeyManager {
 
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         return InstallEventHandler(GetApplicationEventTarget(), handler, 1, &eventType, nil, &eventHandler)
+    }
+
+    func dispatchHotkey(_ identifier: UInt32, keyWindow: NSWindow?) {
+        let isToggle = identifier == 2
+        guard identifier == 1 || isToggle,
+              let binding = isToggle ? toggleHotkey : hotkey else { return }
+
+        if keyWindow?.sheetParent is HotkeyRecorderWindow ||
+            (keyWindow is HotkeyRecorderWindow && keyWindow?.attachedSheet != nil) { return }
+        if let recorder = keyWindow?.firstResponder as? ShortcutRecorderField,
+           recorder.recordRegisteredHotkey(keyCode: binding.keyCode, modifiers: binding.modifiers) { return }
+
+        (isToggle ? onToggleHotkeyPressed : onHotkeyPressed)?()
     }
     
     /// Unregister all global hotkeys
@@ -377,7 +387,7 @@ final class HotkeyManager {
 /// A simple window for recording a new hotkey
 final class HotkeyRecorderWindow: NSWindow {
     
-    var onHotkeyRecorded: ((UInt32, UInt32) -> Void)?
+    var onHotkeyRecorded: ((UInt32, UInt32) -> Bool)?
     private let recorderField = ShortcutRecorderField(frame: NSRect(x: 20, y: 70, width: 260, height: 30))
     
     init(title windowTitle: String = "Set Hotkey".localized) {
@@ -395,8 +405,7 @@ final class HotkeyRecorderWindow: NSWindow {
         let cv = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 120))
         
         recorderField.onKeyComboRecorded = { [weak self] keyCode, modifiers in
-            self?.onHotkeyRecorded?(keyCode, modifiers)
-            self?.close()
+            self?.submitHotkey(keyCode, modifiers) ?? false
         }
         recorderField.requiresGlobalHotkeyModifier = true
         cv.addSubview(recorderField)
@@ -414,17 +423,24 @@ final class HotkeyRecorderWindow: NSWindow {
         cv.addSubview(clearBtn)
         
         contentView = cv
-        
-        // Start recording immediately
-        DispatchQueue.main.async {
-            self.makeFirstResponder(self.recorderField)
-            let _ = self.recorderField.becomeFirstResponder()
-        }
+        initialFirstResponder = recorderField
     }
     
     @objc private func clearHotkey() {
-        onHotkeyRecorded?(0, 0)
+        _ = submitHotkey(0, 0)
+    }
+
+    private func submitHotkey(_ keyCode: UInt32, _ modifiers: UInt32) -> Bool {
+        guard onHotkeyRecorded?(keyCode, modifiers) != false else { return false }
         close()
+        return true
+    }
+
+    func presentRegistrationIssue(_ alert: NSAlert) {
+        alert.beginSheetModal(for: self) { [weak self] _ in
+            guard let self else { return }
+            self.makeFirstResponder(self.recorderField)
+        }
     }
     
     override var canBecomeKey: Bool { true }

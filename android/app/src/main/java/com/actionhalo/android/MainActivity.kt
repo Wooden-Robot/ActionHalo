@@ -19,6 +19,7 @@ import android.view.DragEvent
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -42,6 +43,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val EXTRA_PAGE = "com.actionhalo.android.SETTINGS_PAGE"
+        private const val UNDO_TIMEOUT_MS = 15_000
         internal fun pageIntent(context: android.content.Context, page: Page): Intent =
             Intent(context, MainActivity::class.java).putExtra(EXTRA_PAGE, page.name)
     }
@@ -56,6 +58,7 @@ class MainActivity : Activity() {
     private lateinit var settingsButton: View
     private lateinit var scroll: ScrollView
     private lateinit var actionList: LinearLayout
+    private var displayedActionSettings: List<Map<String, *>>? = null
     private var draggedActionRow: View? = null
     private var dragX = 0f
     private var dragY = 0f
@@ -93,7 +96,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN)
-        actionQuery = savedInstanceState?.getString("action_query").orEmpty()
+        val textDrafts = lastNonConfigurationInstance as? Bundle ?: savedInstanceState
+        actionQuery = textDrafts?.getString("action_query").orEmpty()
         val oldModels = java.io.File(noBackupFilesDir, "com.google.mlkit.translate.models")
         if (oldModels.exists()) Thread({ oldModels.deleteRecursively() }, "ActionHalo-model-cleanup").start()
         scroll = ScrollView(this).apply {
@@ -121,7 +125,7 @@ class MainActivity : Activity() {
             content.addView(HaloUi.label(this, getString(page.title), 28f, bold = true))
             content.addSpace(24)
         }
-        if (page == Page.HOME) buildHome(content, savedInstanceState)
+        if (page == Page.HOME) buildHome(content, textDrafts)
         if (page == Page.TRIGGERS) buildTriggers(content)
         if (page == Page.APPEARANCE) buildAppearance(content)
         if (page == Page.DIAGNOSTICS) buildDiagnostics(content)
@@ -133,12 +137,8 @@ class MainActivity : Activity() {
         })
         content.addSpace(12)
         val container = android.widget.FrameLayout(this).apply { setBackgroundColor(HaloUi.background) }
-        val pinnedAppearance = appearanceSettings != null
-        val body = if (pinnedAppearance) LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(requireNotNull(appearanceSettings).takePinnedPreview(), LinearLayout.LayoutParams(-1, -2))
-            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        } else scroll
+        val body = appearanceSettings?.layoutWithPreview(scroll, resources.configuration) ?: scroll
+        val pinnedAppearance = body !== scroll
         container.addView(body, android.widget.FrameLayout.LayoutParams(-1, -1))
         undoButton = HaloUi.button(this, getString(R.string.undo_change), true).apply {
             visibility = View.GONE
@@ -162,16 +162,14 @@ class MainActivity : Activity() {
         setContentView(container)
         scroll.requestFocus()
         HaloUi.applyInsets(this, if (pinnedAppearance) container else scroll)
-        if (::actionList.isInitialized) renderActions()
-        AppSettingsDrafts.restore(this, savedInstanceState)
-        savedInstanceState?.getBundle("action_editor")?.let { draft ->
-            val id = draft.getString("id")
-            val action = store.allActions().firstOrNull { it.id == id }
-            if (id == null || action != null) showActionEditor(action, draft)
+        AppSettingsDrafts.restore(this, textDrafts)
+        textDrafts?.getBundle("action_editor")?.let { draft ->
+            val action = draft.getString("id")?.let { id -> store.allActions().firstOrNull { it.id == id } }
+            showActionEditor(action, draft)
         }
     }
 
-    private fun buildHome(content: LinearLayout, savedInstanceState: Bundle?) {
+    private fun buildHome(content: LinearLayout, textDrafts: Bundle?) {
         content.addSpace(12)
         updateChecker = AndroidUpdateChecker(this).also { it.addStartupNotice(content) }
         val statusCard = card()
@@ -219,10 +217,10 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, -2))
         content.addView(navigation)
         content.addSpace(16)
-        buildDemo(content, savedInstanceState)
+        buildDemo(content, textDrafts)
     }
 
-    private fun buildDemo(content: LinearLayout, savedInstanceState: Bundle?) {
+    private fun buildDemo(content: LinearLayout, textDrafts: Bundle?) {
         val demoCard = card()
         val demoToggle = HaloUi.button(this, getString(R.string.try_title)).apply {
             tag = "demo_toggle"
@@ -237,7 +235,8 @@ class MainActivity : Activity() {
             !settings.getBoolean("accessibility_consent", false))) View.VISIBLE else View.GONE
         val editor = EditText(this).apply {
             id = View.generateViewId()
-            setText(savedInstanceState?.getString("demo_text") ?: getString(R.string.sample_text))
+            isSaveEnabled = false
+            setText(textDrafts?.getString("demo_text") ?: getString(R.string.sample_text))
             hint = getString(R.string.sample_hint)
             contentDescription = getString(R.string.sample_hint)
             setTextColor(HaloUi.text)
@@ -347,7 +346,7 @@ class MainActivity : Activity() {
         copySession.addView(HaloUi.label(this, getString(R.string.keep_copy_menu_body), 13f, HaloUi.secondary))
         content.addView(copySession)
         content.addSpace(16)
-        AppRulesSettings(this).addControls(content)
+        AppRulesSettings(this).addControls(content, ::updateMode)
     }
 
     private fun buildAppearance(content: LinearLayout) {
@@ -461,12 +460,25 @@ class MainActivity : Activity() {
     }
 
     private lateinit var demoEditor: EditText
+    @Deprecated("Retains text drafts in memory across configuration changes")
+    override fun onRetainNonConfigurationInstance(): Any = Bundle().also { saveTextDrafts(it, Int.MAX_VALUE) }
+
     override fun onSaveInstanceState(outState: Bundle) {
-        if (::demoEditor.isInitialized) outState.putString("demo_text", demoEditor.text.toString())
-        outState.putString("action_query", actionQuery)
-        editorDraft?.invoke()?.let { outState.putBundle("action_editor", it) }
-        AppSettingsDrafts.save(this, outState)
+        saveTextDrafts(outState, IncomingText.MAX_LENGTH)
         super.onSaveInstanceState(outState)
+    }
+
+    private fun saveTextDrafts(state: Bundle, maximumLength: Int) {
+        AppSettingsDrafts.save(this, state, maximumLength)
+        if (::demoEditor.isInitialized && demoEditor.length() <= maximumLength) {
+            state.putString("demo_text", demoEditor.text.toString())
+        }
+        if (actionQuery.length <= maximumLength) state.putString("action_query", actionQuery)
+        editorDraft?.invoke()?.let { draft ->
+            if (draft.keySet().all { draft.getString(it).orEmpty().length <= maximumLength }) {
+                state.putBundle("action_editor", draft)
+            }
+        }
     }
 
     override fun onResume() {
@@ -474,21 +486,20 @@ class MainActivity : Activity() {
         if (page == Page.HOME) updateChecker?.checkOnLaunch()
         updateMode()
         appearanceSettings?.refresh()
-        if (::actionList.isInitialized) renderActions()
+        refreshActionsIfChanged()
         scroll.removeCallbacks(refreshHome)
         if (page == Page.HOME) scroll.postDelayed(refreshHome, 30_000)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && ::scroll.isInitialized) {
-            updateMode()
-            if (::actionList.isInitialized && draggedActionRow == null) renderActions()
-        }
+        if (!hasFocus || !::scroll.isInitialized) return
+        updateMode()
+        appearanceSettings?.refresh()
+        refreshActionsIfChanged()
     }
 
     override fun onPause() {
-        clearUndo.run()
         scroll.removeCallbacks(refreshHome)
         super.onPause()
     }
@@ -508,13 +519,12 @@ class MainActivity : Activity() {
     }
 
     private fun updateMode() {
+        if (page == Page.ACTIONS || page == Page.APPEARANCE || page == Page.ABOUT) return
         val enabled = settings.getBoolean("auto_popup_enabled", false) && settings.getBoolean("accessibility_consent", false)
         val telegramCopyEnabled = settings.getBoolean("telegram_copy_popup_enabled", false)
         val standardMenuEnabled = settings.getBoolean(TelegramCopyPolicy.STANDARD_MENU_SETTING, false)
         val rules = AppRulesStore(this)
-        val hasAppRules = settings.getBoolean("accessibility_consent", false) && rules.packages().any {
-            rules.triggerMode(it) in setOf(AppRulesStore.TriggerMode.AUTO, AppRulesStore.TriggerMode.BUTTON)
-        }
+        val hasAppRules = settings.getBoolean("accessibility_consent", false) && rules.hasActiveTriggers()
         val needsAccessibility = enabled || telegramCopyEnabled || standardMenuEnabled || hasAppRules
         val paused = rules.isPaused()
         appRulesSummary?.text = getString(R.string.home_app_rules_summary, getString(R.string.app_rules_hub_title), AppRulesSettings.disabledSummary(this))
@@ -754,23 +764,47 @@ class MainActivity : Activity() {
         scroll.removeCallbacks(clearUndo)
         undoAction = action
         undoButton.visibility = View.VISIBLE
-        scroll.postDelayed(clearUndo, 15_000)
+        val timeout = if (Build.VERSION.SDK_INT >= 29) {
+            getSystemService(AccessibilityManager::class.java).getRecommendedTimeoutMillis(
+                UNDO_TIMEOUT_MS, AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS)
+        } else UNDO_TIMEOUT_MS
+        scroll.postDelayed(clearUndo, timeout.toLong())
     }
 
     private fun changeActionsWithUndo(change: () -> Unit) {
         val before = store.snapshot()
         change()
         renderActions()
-        showUndo { store.restoreSnapshot(before) }
+        val expected = displayedActionSettings
+        showUndo {
+            if (actionSettings() == expected) store.restoreSnapshot(before)
+            else toast(R.string.action_undo_changed)
+        }
     }
 
-    private fun renderActions() {
+    private fun actionSettings(): List<Map<String, *>> = listOf(
+        getSharedPreferences(ActionStore.PREFERENCES, MODE_PRIVATE).all,
+        getSharedPreferences(ActionDestinations.PREFERENCES, MODE_PRIVATE).all,
+    )
+
+    private fun refreshActionsIfChanged() {
+        if (!::actionList.isInitialized) return
+        val current = actionSettings()
+        if (current == displayedActionSettings) return
+        clearUndo.run()
+        renderActions(current)
+    }
+
+    private fun renderActions(current: List<Map<String, *>> = actionSettings()) {
+        displayedActionSettings = current
         actionList.removeAllViews()
         val actions = store.allActions()
-        val enabledIds = store.actions().map { it.id }.toSet()
+        val enabledIds = store.enabledActions(actions).map { it.id }.toSet()
         val scopes = store.appScopes(actions.map { it.id })
-        val matches = actions.withIndex().filter { (_, action) -> action.title.contains(actionQuery.trim(), true) ||
-            action.template.orEmpty().contains(actionQuery.trim(), true) }
+        val routes = ActionDestinations(this).snapshot()
+        val query = actionQuery.trim()
+        val matches = actions.withIndex().filter { (_, action) -> action.title.contains(query, true) ||
+            action.template.orEmpty().contains(query, true) }
         if (matches.isEmpty()) actionList.addView(HaloUi.label(this, getString(R.string.action_search_empty), 14f, HaloUi.secondary))
         matches.forEach { (index, action) ->
             val row = android.widget.RelativeLayout(this).apply {
@@ -793,7 +827,12 @@ class MainActivity : Activity() {
                 isChecked = action.id in enabledIds
                 setOnLongClickListener { startActionDrag(row) }
                 setOnCheckedChangeListener { button, checked ->
-                    try { clearUndo.run(); store.setEnabled(action.id, checked) }
+                    try {
+                        clearUndo.run()
+                        val listWasCurrent = displayedActionSettings == actionSettings()
+                        store.setEnabled(action.id, checked)
+                        if (listWasCurrent) displayedActionSettings = actionSettings() else renderActions()
+                    }
                     catch (_: IllegalArgumentException) {
                         button.isChecked = false
                         toast(R.string.action_unknown)
@@ -801,7 +840,8 @@ class MainActivity : Activity() {
                 }
             }
             row.addView(toggle, android.widget.RelativeLayout.LayoutParams(-1, -2).apply { marginEnd = dp(48) })
-            row.addView(HaloUi.label(this, actionSummary(action, scopes.getValue(action.id)), 12f, HaloUi.secondary).apply {
+            val route = routes.optString(action.id).takeIf { it.isNotEmpty() }
+            row.addView(HaloUi.label(this, actionSummary(action, scopes.getValue(action.id), route), 12f, HaloUi.secondary).apply {
                 setPadding(dp(34), 0, 0, dp(12))
                 setOnLongClickListener { startActionDrag(row) }
             }, android.widget.RelativeLayout.LayoutParams(-1, -2).apply { addRule(android.widget.RelativeLayout.BELOW, toggle.id); marginEnd = dp(48) })
@@ -937,7 +977,7 @@ class MainActivity : Activity() {
         }.show()
     }
 
-    private fun actionSummary(action: HaloAction, scope: ActionStore.AppScope): String {
+    private fun actionSummary(action: HaloAction, scope: ActionStore.AppScope, route: String?): String {
         fun appName(pkg: String): String = try {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
         } catch (_: android.content.pm.PackageManager.NameNotFoundException) { pkg }
@@ -946,7 +986,6 @@ class MainActivity : Activity() {
             ActionStore.AppScopeMode.ONLY -> getString(R.string.summary_only_apps, scope.packages.joinToString("、", limit = 2) { appName(it) })
             ActionStore.AppScopeMode.EXCEPT -> getString(R.string.summary_except_apps, scope.packages.joinToString("、", limit = 2) { appName(it) })
         }
-        val route = ActionDestinations(this).route(action.id)
         val destination = when {
             !ActionDestinations.supports(action) -> null
             route == null -> getString(R.string.destination_default)
@@ -957,23 +996,27 @@ class MainActivity : Activity() {
     }
 
     private fun showActionEditor(action: HaloAction? = null, restored: Bundle? = null) {
+        val editingId = action?.id ?: restored?.getString("id")
         val form = HaloUi.column(this, 24)
         val name = EditText(this).apply {
             tag = "action_editor_name"
             hint = getString(R.string.name_hint)
             contentDescription = hint
-            setText(restored?.getString("name") ?: action?.title.orEmpty())
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
             maxLines = 1
+            // A stored title may exceed Android's automatic single-line input limit.
+            filters = emptyArray()
+            setText(restored?.getString("name") ?: action?.title.orEmpty())
         }
         val url = EditText(this).apply {
             tag = "action_editor_url"
             hint = getString(R.string.url_hint)
             contentDescription = getString(R.string.custom_help)
-            setText(restored?.getString("url") ?: action?.let(store::templateForEditing).orEmpty())
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             textSize = 14f
             maxLines = 3
+            filters = emptyArray()
+            setText(restored?.getString("url") ?: action?.let(store::templateForEditing).orEmpty())
         }
         form.addView(name)
         form.addSpace(12)
@@ -1044,29 +1087,25 @@ class MainActivity : Activity() {
         form.addView(openTest)
         val saveError = HaloUi.label(this, "", 13f, HaloUi.accent).apply {
             tag = "action_editor_save_error"
+            visibility = View.GONE
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setPadding(dp(24), dp(4), dp(24), dp(4))
         }
-        form.addView(saveError)
         openTest.setOnClickListener {
             val target = testUrl() ?: return@setOnClickListener
             try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
             catch (failure: Exception) { toast(ActionExecutor.launchFailureMessage(failure) ?: throw failure) }
         }
 
-        val editorScroll = ScrollView(this).apply { addView(form) }
-        val revealSaveError = object : android.view.ViewTreeObserver.OnPreDrawListener {
-            override fun onPreDraw(): Boolean {
-                if (saveError.isLayoutRequested || editorScroll.isLayoutRequested) return true
-                saveError.viewTreeObserver.removeOnPreDrawListener(this)
-                saveError.requestRectangleOnScreen(android.graphics.Rect(0, 0, saveError.width, saveError.height), true)
-                return true
-            }
+        val editorContent = HaloUi.column(this).apply {
+            addView(ScrollView(this@MainActivity).apply { addView(form) }, LinearLayout.LayoutParams(-1, -2, 1f))
+            addView(saveError)
         }
-        val dialog = AlertDialog.Builder(this).setTitle(if (action == null) R.string.custom_title else R.string.edit_action).setView(editorScroll)
+        val dialog = AlertDialog.Builder(this).setTitle(if (editingId == null) R.string.custom_title else R.string.edit_action).setView(editorContent)
             .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.save, null).create()
         editorDialog = dialog
         editorDraft = { Bundle().apply {
-            putString("id", action?.id)
+            putString("id", editingId)
             putString("name", name.text.toString())
             putString("url", url.text.toString())
             putString("icon", iconKeys[iconPicker.selectedItemPosition])
@@ -1074,17 +1113,16 @@ class MainActivity : Activity() {
             putString("copy_source", restored?.getString("copy_source"))
         } }
         dialog.setOnDismissListener {
-            if (saveError.viewTreeObserver.isAlive) saveError.viewTreeObserver.removeOnPreDrawListener(revealSaveError)
             if (editorDialog === dialog) { editorDialog = null; editorDraft = null }
         }
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 try {
-                    saveError.text = ""
+                    saveError.visibility = View.GONE
                     val icon = iconKeys[iconPicker.selectedItemPosition]
-                    if (action == null) {
+                    if (editingId == null) {
                         val destinations = ActionDestinations(this@MainActivity)
-                        val source = restored?.getString("copy_source")?.takeIf { id -> store.allActions().any { it.id == id } }
+                        val source = restored?.getString("copy_source")?.let { store.requireAction(it).id }
                         val sourceRoute = source?.let(destinations::route)
                         sourceRoute?.let(destinations::validateAdditionalRoute)
                         val created = store.addCustom(name.text.toString(), url.text.toString(), icon)
@@ -1093,15 +1131,17 @@ class MainActivity : Activity() {
                             store.setAppScope(created.id, store.appScope(it))
                             sourceRoute?.let { route -> destinations.setRoute(created.id, route) }
                         }
-                    } else store.editAction(action.id, name.text.toString(), url.text.toString(), icon)
+                    } else store.editAction(editingId, name.text.toString(), url.text.toString(), icon)
                     clearUndo.run()
                     renderActions()
-                    toast(if (action == null) R.string.custom_saved else R.string.custom_updated)
+                    toast(if (editingId == null) R.string.custom_saved else R.string.custom_updated)
                     dialog.dismiss()
+                } catch (_: ActionStore.UnknownActionException) {
+                    saveError.setText(R.string.action_unknown)
+                    saveError.visibility = View.VISIBLE
                 } catch (_: ActionDestinations.RouteLimitException) {
                     saveError.text = getString(R.string.destination_limit_reached, ActionDestinations.MAX_ROUTES)
-                    saveError.viewTreeObserver.removeOnPreDrawListener(revealSaveError)
-                    saveError.viewTreeObserver.addOnPreDrawListener(revealSaveError)
+                    saveError.visibility = View.VISIBLE
                 } catch (_: IllegalArgumentException) {
                     if (name.text.isNullOrBlank()) name.error = getString(R.string.action_title_required)
                     else url.error = getString(R.string.custom_invalid)

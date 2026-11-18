@@ -7,12 +7,15 @@ final class StatusBarController: NSObject {
     private static let enabledKey = "ActionHaloEnabled"
     private static let launchAgentLabel = "com.actionhalo.app"
     private static let statusIconSize = NSSize(width: 18, height: 18)
+    private struct MenuApplication {
+        let name: String
+        let bundleID: String
+    }
     
     private var statusItem: NSStatusItem?
-    private var mainMenu: NSMenu?
+    private(set) var mainMenu: NSMenu?
     private var isEnabled: Bool
     private var hotkeyRecorderWindow: HotkeyRecorderWindow?
-    private var pluginListView: PluginListMenuView?
     private var excludeAppItem: NSMenuItem?
     private var currentAppPluginsItem: NSMenuItem?
     private var perAppOverridesItem: NSMenuItem?
@@ -23,6 +26,7 @@ final class StatusBarController: NSObject {
     private var perAppOverridesWindow: PerAppOverridesWindow?
     private var statusFeedbackTimer: Timer?
     private var baseStatusItemToolTip: String?
+    lazy var updateChecker = UpdateChecker.shared
     
     var onEnabledChanged: ((Bool) -> Void)?
     var onRelaunchRequested: (() -> Void)?
@@ -157,10 +161,15 @@ final class StatusBarController: NSObject {
     }
     
     @objc private func pluginsChanged() {
-        rebuildMenu()
+        refreshPerAppOverridesTitle()
         diagnosticsWindow?.refreshIfVisible()
-        currentAppPluginsWindow?.refreshIfVisible()
-        perAppOverridesWindow?.refreshIfVisible()
+    }
+
+    private func refreshPerAppOverridesTitle() {
+        let count = PluginManager.shared.perAppOverrideCount
+        perAppOverridesItem?.title = count > 0
+            ? String(format: "Per-App Overrides... (%d)".localized, count)
+            : "Per-App Overrides...".localized
     }
     
     private func rebuildMenu() {
@@ -188,7 +197,7 @@ final class StatusBarController: NSObject {
         menu.addItem(NSMenuItem.separator())
 
         // Auto Check Updates toggle (placed below Launch at Login)
-        let autoCheckEnabled = UpdateChecker.shared.isAutoCheckEnabled()
+        let autoCheckEnabled = updateChecker.isAutoCheckEnabled()
         let autoCheckTitle = autoCheckEnabled ? "✓ Auto Check Updates".localized : "Auto Check Updates".localized
         let autoCheckItem = NSMenuItem(title: autoCheckTitle, action: #selector(toggleAutoCheckUpdates), keyEquivalent: "")
         autoCheckItem.target = self
@@ -205,7 +214,7 @@ final class StatusBarController: NSObject {
         menu.addItem(toggleItem)
         
         // Exclude App
-        let excludeItem = NSMenuItem(title: "Disable in Current App".localized, action: #selector(toggleExcludeActiveApp), keyEquivalent: "")
+        let excludeItem = NSMenuItem(title: "Disable in Current App".localized, action: #selector(toggleExcludeActiveApp(_:)), keyEquivalent: "")
         excludeItem.target = self
         excludeAppItem = excludeItem
         menu.addItem(excludeItem)
@@ -215,16 +224,12 @@ final class StatusBarController: NSObject {
         manageExcludeItem.target = self
         menu.addItem(manageExcludeItem)
 
-        let currentAppPluginsItem = NSMenuItem(title: "Manage Plugins in Current App...".localized, action: #selector(openCurrentAppPluginsWindow), keyEquivalent: "")
+        let currentAppPluginsItem = NSMenuItem(title: "Manage Plugins in Current App...".localized, action: #selector(openCurrentAppPluginsWindow(_:)), keyEquivalent: "")
         currentAppPluginsItem.target = self
         self.currentAppPluginsItem = currentAppPluginsItem
         menu.addItem(currentAppPluginsItem)
 
-        let perAppOverrideCount = PluginManager.shared.allPerAppDisabledPluginOverrides().count
-        let perAppOverridesTitle = perAppOverrideCount > 0
-            ? String(format: "Per-App Overrides... (%d)".localized, perAppOverrideCount)
-            : "Per-App Overrides...".localized
-        let perAppOverridesItem = NSMenuItem(title: perAppOverridesTitle, action: #selector(openPerAppOverridesWindow), keyEquivalent: "")
+        let perAppOverridesItem = NSMenuItem(title: "Per-App Overrides...".localized, action: #selector(openPerAppOverridesWindow), keyEquivalent: "")
         perAppOverridesItem.target = self
         self.perAppOverridesItem = perAppOverridesItem
         menu.addItem(perAppOverridesItem)
@@ -242,7 +247,6 @@ final class StatusBarController: NSObject {
         // Create a custom view menu item for the interactive plugin list
         let listView = PluginListMenuView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
         listView.reloadPlugins()
-        pluginListView = listView
         
         let viewItem = NSMenuItem()
         viewItem.view = listView
@@ -352,7 +356,7 @@ final class StatusBarController: NSObject {
         // Check for Updates
         let checkUpdatesItem = NSMenuItem(title: "Check for Updates...".localized, action: #selector(checkForUpdates), keyEquivalent: "")
         checkUpdatesItem.target = self
-        checkUpdatesItem.isEnabled = UpdateChecker.shared.canCheckForUpdates
+        checkUpdatesItem.isEnabled = updateChecker.canCheckForUpdates
         self.checkUpdatesItem = checkUpdatesItem
         menu.addItem(checkUpdatesItem)
         
@@ -456,12 +460,12 @@ final class StatusBarController: NSObject {
     }
 
     @objc private func checkForUpdates() {
-        UpdateChecker.shared.checkForUpdates()
+        updateChecker.checkForUpdates()
     }
 
     @objc private func toggleAutoCheckUpdates() {
-        let enabled = UpdateChecker.shared.isAutoCheckEnabled()
-        UpdateChecker.shared.setAutoCheckEnabled(!enabled)
+        let enabled = updateChecker.isAutoCheckEnabled()
+        updateChecker.setAutoCheckEnabled(!enabled)
         rebuildMenu()
     }
     
@@ -520,25 +524,27 @@ final class StatusBarController: NSObject {
     }
     
     @objc private func setHotkey() {
-        let recorder = HotkeyRecorderWindow(title: "Set Open Menu Hotkey".localized)
-        recorder.onHotkeyRecorded = { [weak self] keyCode, modifiers in
-            let candidate = keyCode == 0 && modifiers == 0 ? nil : (keyCode, modifiers)
-            let issues = HotkeyManager.shared.updateHotkey(candidate, isToggle: false)
-            self?.presentHotkeyRegistrationIssues(issues)
-            self?.rebuildMenu()
-        }
-        recorder.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        hotkeyRecorderWindow = recorder
+        showHotkeyRecorder(isToggle: false)
     }
     
     @objc private func setToggleHotkey() {
-        let recorder = HotkeyRecorderWindow(title: "Set Auto Trigger Toggle Hotkey".localized)
-        recorder.onHotkeyRecorded = { [weak self] keyCode, modifiers in
+        showHotkeyRecorder(isToggle: true)
+    }
+
+    private func showHotkeyRecorder(isToggle: Bool) {
+        let title = isToggle ? "Set Auto Trigger Toggle Hotkey".localized : "Set Open Menu Hotkey".localized
+        let recorder = HotkeyRecorderWindow(title: title)
+        recorder.onHotkeyRecorded = { [weak self, weak recorder] keyCode, modifiers in
             let candidate = keyCode == 0 && modifiers == 0 ? nil : (keyCode, modifiers)
-            let issues = HotkeyManager.shared.updateHotkey(candidate, isToggle: true)
-            self?.presentHotkeyRegistrationIssues(issues)
+            let issues = HotkeyManager.shared.updateHotkey(candidate, isToggle: isToggle)
+            guard issues.isEmpty else {
+                if let recorder {
+                    self?.presentHotkeyRegistrationIssues(issues, presentAlert: recorder.presentRegistrationIssue)
+                }
+                return false
+            }
             self?.rebuildMenu()
+            return true
         }
         recorder.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -549,12 +555,13 @@ final class StatusBarController: NSObject {
         NSApplication.shared.terminate(nil)
     }
     
-    @objc private func toggleExcludeActiveApp() {
-        guard let app = NSWorkspace.shared.frontmostApplication,
-              let bundleID = app.bundleIdentifier else { return }
+    @objc private func toggleExcludeActiveApp(_ sender: NSMenuItem) {
+        guard let app = sender.representedObject as? MenuApplication else { return }
+        let excluded = AppExclusionStore.excludedApps()
+        guard AppExclusionStore.isExcluded(app.bundleID, in: excluded) == (sender.state == .on) else { return }
         
         AppExclusionStore.setExcludedApps(
-            AppExclusionStore.toggledExcludedApps(bundleID, in: AppExclusionStore.excludedApps())
+            AppExclusionStore.toggledExcludedApps(app.bundleID, in: excluded)
         )
         
         blacklistWindow?.refreshIfVisible()
@@ -568,13 +575,12 @@ final class StatusBarController: NSObject {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    @objc private func openCurrentAppPluginsWindow() {
-        guard let app = NSWorkspace.shared.frontmostApplication,
-              let bundleID = app.bundleIdentifier else { return }
+    @objc private func openCurrentAppPluginsWindow(_ sender: NSMenuItem) {
+        guard let app = sender.representedObject as? MenuApplication else { return }
 
         let window = CurrentAppPluginsWindow(
-            appName: app.localizedName ?? bundleID,
-            bundleID: bundleID
+            appName: app.name,
+            bundleID: app.bundleID
         )
         currentAppPluginsWindow?.close()
         currentAppPluginsWindow = window
@@ -618,18 +624,21 @@ final class StatusBarController: NSObject {
 
 extension StatusBarController: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
-        checkUpdatesItem?.isEnabled = UpdateChecker.shared.canCheckForUpdates
+        checkUpdatesItem?.isEnabled = updateChecker.canCheckForUpdates
 
-        let perAppOverrideCount = PluginManager.shared.allPerAppDisabledPluginOverrides().count
-        perAppOverridesItem?.title = perAppOverrideCount > 0
-            ? String(format: "Per-App Overrides... (%d)".localized, perAppOverrideCount)
-            : "Per-App Overrides...".localized
+        refreshPerAppOverridesTitle()
 
+        let app = NSWorkspace.shared.frontmostApplication
+        updateCurrentAppItems(name: app?.localizedName, bundleID: app?.bundleIdentifier)
+    }
+
+    func updateCurrentAppItems(name appName: String?, bundleID: String?) {
         guard let item = excludeAppItem else { return }
         
-        if let app = NSWorkspace.shared.frontmostApplication,
-           let appName = app.localizedName,
-           let bundleID = app.bundleIdentifier {
+        if let appName, let bundleID {
+            let app = MenuApplication(name: appName, bundleID: bundleID)
+            item.representedObject = app
+            currentAppPluginsItem?.representedObject = app
             
             let isExcluded = AppExclusionStore.isExcluded(bundleID, in: AppExclusionStore.excludedApps())
             
@@ -641,6 +650,8 @@ extension StatusBarController: NSMenuDelegate {
             currentAppPluginsItem?.isHidden = false
             currentAppPluginsItem?.isEnabled = true
         } else {
+            item.representedObject = nil
+            currentAppPluginsItem?.representedObject = nil
             item.isHidden = true
             currentAppPluginsItem?.isHidden = true
         }

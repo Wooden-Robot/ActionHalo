@@ -172,6 +172,40 @@ class ActionAppScopeUiTest {
         } }
     }
 
+    @Test fun scopeDraftMergesIndependentAppChoicesAndKeepsANewerMode() {
+        val store = ActionStore(context)
+        val added = "org.example.scopethird"
+        store.setAppScope("google", AppScope(AppScopeMode.ONLY, listOf(firstPackage, secondPackage)))
+        ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.ACTIONS)).use { scenario ->
+            val dialog = openDialog(scenario, store) {}
+            scenario.onActivity {
+                checkbox(dialog, firstPackage).isChecked = false
+                store.setAppScope("google", AppScope(AppScopeMode.ONLY, listOf(firstPackage, secondPackage, added)))
+            }
+            scenario.recreate()
+            scenario.onActivity { activity ->
+                val restored = AppSettingsDrafts.dialogs(activity).last()
+                restored.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+                assertFalse(restored.isShowing)
+                assertEquals(setOf(secondPackage, added), store.appScope("google").packages.toSet())
+            }
+
+            val edited = openDialog(scenario, store) {}
+            scenario.onActivity {
+                checkbox(edited, secondPackage).isChecked = false
+                val otherMode = AppScope(AppScopeMode.EXCEPT, listOf(firstPackage))
+                store.setAppScope("google", otherMode)
+                edited.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+                assertTrue(edited.isShowing)
+                assertEquals(otherMode, store.appScope("google"))
+                assertTrue(descendants(edited.window!!.decorView).filterIsInstance<TextView>().any { text ->
+                    text.text.toString() == context.getString(R.string.action_scope_changed)
+                })
+                edited.dismiss()
+            }
+        }
+    }
+
     private fun openDialog(scenario: ActivityScenario<MainActivity>, store: ActionStore, onSaved: () -> Unit): AlertDialog {
         lateinit var dialog: AlertDialog
         scenario.onActivity { activity ->

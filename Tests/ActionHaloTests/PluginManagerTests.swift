@@ -275,6 +275,23 @@ final class PluginManagerTests: GlobalStateTestCase {
         XCTAssertEqual(diagnostic.reasons, [.disabledForApp("com.apple.Safari")])
     }
 
+    func testBundleIDCaseVariantsShareOverridesAndCanBeRestoredTogether() {
+        let manager = PluginManager.shared
+        let app = "com.test.Reader"
+        UserDefaults.standard.set([
+            app: ["first", "both"], app.uppercased(): ["both", "second"], "com.test.other": ["first"]
+        ], forKey: PluginManager.perAppDisabledPluginsKey)
+
+        XCTAssertFalse(manager.isPluginEnabled("first", forAppBundleID: app.lowercased()))
+        XCTAssertEqual(manager.disabledPluginIDs(forAppBundleID: app.lowercased()), ["both", "first", "second"])
+        XCTAssertEqual(manager.perAppOverrideCount, 4)
+        XCTAssertEqual(manager.allPerAppDisabledPluginOverrides().count, 4)
+        manager.clearPerAppOverride(pluginID: "both", forAppBundleID: app.lowercased())
+        XCTAssertTrue(manager.isPluginEnabled("both", forAppBundleID: app))
+        XCTAssertEqual(manager.disabledPluginIDs(forAppBundleID: app.uppercased()), ["first", "second"])
+        XCTAssertEqual(manager.disabledPluginIDs(forAppBundleID: "com.test.other"), ["first"])
+    }
+
     func testAllPerAppDisabledPluginOverridesListsEveryScopedDisable() {
         let manager = PluginManager.shared
         manager.plugins.removeAll()
@@ -283,6 +300,7 @@ final class PluginManagerTests: GlobalStateTestCase {
         manager.setPluginEnabled("com.test.second", enabled: false, forAppBundleID: "com.apple.finder")
 
         let overrides = manager.allPerAppDisabledPluginOverrides()
+        XCTAssertEqual(manager.perAppOverrideCount, overrides.count)
 
         XCTAssertEqual(
             overrides,
@@ -293,6 +311,7 @@ final class PluginManagerTests: GlobalStateTestCase {
         )
 
         manager.clearPerAppOverride(pluginID: "com.test.first", forAppBundleID: "com.apple.Safari")
+        XCTAssertEqual(manager.perAppOverrideCount, 1)
         XCTAssertEqual(
             manager.allPerAppDisabledPluginOverrides(),
             [.init(appBundleID: "com.apple.finder", pluginID: "com.test.second")]
@@ -1536,6 +1555,10 @@ final class PluginManagerTests: GlobalStateTestCase {
                 directory: manager.builtInPluginsURL.appendingPathComponent("Bundled.actionhaloext").path
             )
             let selected = selectedBuiltIn ? bundled : try XCTUnwrap(PluginLoader.load(from: userPackages[0]))
+            if selectedBuiltIn {
+                XCTAssertThrowsError(try manager.deletePlugin(bundled, expectingUserOverride: false))
+                XCTAssertTrue(userPackages.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+            }
             let loaded = expectation(forNotification: PluginManager.pluginsReloadedNotification, object: manager)
             try manager.deletePlugin(selected)
             await fulfillment(of: [loaded], timeout: 3)
@@ -1550,6 +1573,30 @@ final class PluginManagerTests: GlobalStateTestCase {
             XCTAssertEqual(restored.count, selectedBuiltIn ? 1 : 0)
             if selectedBuiltIn { XCTAssertTrue(restored.first === bundled) }
         }
+    }
+
+    func testStaleDeletionKeepsTheUpdatedPackageAndOtherCopies() throws {
+        let manager = PluginManager.shared
+        let id = "com.test.stale-delete"
+        let source = try makePluginBundle(identifier: id, name: "Original")
+        try FileManager.default.createDirectory(at: manager.userPluginsURL, withIntermediateDirectories: true)
+        let selectedURL = manager.userPluginsURL.appendingPathComponent("Selected.actionhaloext")
+        let otherURL = manager.userPluginsURL.appendingPathComponent("Other.actionhaloext")
+        try FileManager.default.copyItem(at: source, to: selectedURL)
+        try FileManager.default.copyItem(at: source, to: otherURL)
+        let selected = try XCTUnwrap(PluginLoader.load(from: selectedURL))
+        for identifier in [id, "com.test.replacement"] {
+            let updated = Data(pluginConfig(identifier: identifier, name: "Updated").utf8)
+            let config = selectedURL.appendingPathComponent("Config.json")
+            try updated.write(to: config, options: .atomic)
+            XCTAssertThrowsError(try manager.deletePlugin(selected))
+            XCTAssertEqual(try Data(contentsOf: config), updated)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: otherURL.path))
+        }
+        let moved = manager.userPluginsURL.appendingPathComponent("Moved.actionhaloext")
+        try FileManager.default.moveItem(at: selectedURL, to: moved)
+        XCTAssertThrowsError(try manager.deletePlugin(selected))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: otherURL.path))
     }
 
     @MainActor

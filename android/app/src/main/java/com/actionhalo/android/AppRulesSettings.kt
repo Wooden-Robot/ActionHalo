@@ -7,6 +7,7 @@ import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Handler
@@ -36,7 +37,7 @@ internal class AppRulesSettings(private val activity: Activity) {
     private fun text(id: Int) = activity.getString(id)
     private fun button(label: String) = HaloUi.button(activity, label)
 
-    fun addControls(parent: LinearLayout) {
+    fun addControls(parent: LinearLayout, onPauseStatusChanged: () -> Unit) {
         parent.addView(button(text(R.string.disabled_apps_title)).apply {
             setOnClickListener { DisabledAppsSettings(activity).show() }
         })
@@ -49,22 +50,39 @@ internal class AppRulesSettings(private val activity: Activity) {
         lateinit var refresh: Runnable
         refresh = Runnable {
             val remaining = store.pauseRemainingMillis()
-            status.text = if (remaining > 0) activity.getString(R.string.pause_remaining, (remaining + 59_999) / 60_000)
+            val minutes = (remaining + 59_999) / 60_000
+            val message = if (remaining > 0) activity.getString(R.string.pause_remaining, minutes)
                 else text(R.string.pause_ready)
+            if (status.text.toString() != message) {
+                status.text = message
+                if (group.isAttachedToWindow) onPauseStatusChanged()
+            }
             handler.removeCallbacks(refresh)
-            if (remaining > 0 && group.isAttachedToWindow) handler.postDelayed(refresh, minOf(remaining + 50, 60_000))
+            if (remaining > 0 && group.isAttachedToWindow) {
+                val nextMinuteChange = remaining - (minutes - 1) * 60_000
+                handler.postDelayed(refresh, nextMinuteChange + 50)
+            }
         }
         listOf(R.string.pause_ten_minutes to AppRulesStore.TEN_MINUTES, R.string.pause_one_hour to AppRulesStore.ONE_HOUR,
             R.string.pause_resume to 0L).forEach { (label, duration) ->
             group.addView(button(text(label)).apply { setOnClickListener {
                 if (duration == 0L) store.resume() else store.pauseFor(duration)
-                refresh.run()
             } })
         }
         group.addView(button(text(R.string.pause_add_tile)).apply { setOnClickListener { addTile() } })
-        group.addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(view: android.view.View) = refresh.run()
-            override fun onViewDetachedFromWindow(view: android.view.View) { handler.removeCallbacks(refresh) }
+        val preferences = activity.getSharedPreferences(AppRulesStore.PREFERENCES, Context.MODE_PRIVATE)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == AppRulesStore.PAUSE_WALL) refresh.run()
+        }
+        group.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                preferences.registerOnSharedPreferenceChangeListener(listener)
+                refresh.run()
+            }
+            override fun onViewDetachedFromWindow(view: View) {
+                preferences.unregisterOnSharedPreferenceChangeListener(listener)
+                handler.removeCallbacks(refresh)
+            }
         })
         refresh.run()
         parent.addView(group)
@@ -92,17 +110,15 @@ internal class AppRulesSettings(private val activity: Activity) {
 
     fun showProfiles(draft: Bundle? = null): AlertDialog {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        @Suppress("DEPRECATION")
-        val installed = activity.packageManager.queryIntentActivities(intent, 0).map { it.activityInfo.packageName }
-        var configured = (store.packages() + store.pausedPackages()).toSet()
-        val scopePackages = actions.appScopes(actions.allActions().map { it.id }).values.flatMap { it.packages }
-        val names = (installed + configured + scopePackages).distinct().filter { it != activity.packageName }
-            .associateWith(::label)
-        val packages = names.keys.sortedWith(compareBy<String> { it !in configured }
-            .thenBy { names.getValue(it).lowercase() }.thenBy { it })
+        val presentation = AppRulePresentation(activity)
+        val names = mutableMapOf<String, String>()
+        var packages = emptyList<String>()
+        var profiles = emptyMap<String, AppRulesStore.Profile>()
+        var paused = emptySet<String>()
+        var configured = emptySet<String>()
         val column = HaloUi.column(activity, 16)
         column.addView(HaloUi.label(activity, text(R.string.app_rules_hub_hint), 14f, HaloUi.secondary))
-        val summary = HaloUi.label(activity, disabledSummary(activity), 13f, HaloUi.accent)
+        val summary = HaloUi.label(activity, "", 13f, HaloUi.accent)
         column.addView(summary)
         val disabledButton = button(text(R.string.disabled_apps_title))
         column.addView(disabledButton)
@@ -125,42 +141,57 @@ internal class AppRulesSettings(private val activity: Activity) {
         column.addView(list)
         val labels = AppChoiceLabels(activity)
         val rows = mutableMapOf<String, View>()
-        lateinit var dialog: AlertDialog
         fun render() {
-            configured = (store.packages() + store.pausedPackages()).toSet()
-            summary.text = disabledSummary(activity)
             list.removeAllViews()
             val filter = search.text.toString().trim()
-            val matches = packages.filter { (!onlyConfigured.isChecked || it in configured || it in scopePackages) &&
+            val matches = packages.filter { (!onlyConfigured.isChecked || it in configured) &&
                 (it.contains(filter, true) || names.getValue(it).contains(filter, true)) }
             matches.forEach { pkg ->
                 list.addView(rows.getOrPut(pkg) {
                     HaloUi.column(activity, 8).apply {
                         tag = pkg
                         addView(HaloUi.label(activity, "").also { labels.bind(it, pkg, names.getValue(pkg)) })
-                        addView(HaloUi.label(activity, text(AppRulePresentation(activity).triggerFor(pkg)), 13f, HaloUi.secondary))
+                        val trigger = presentation.triggerFor(pkg, profiles[pkg] ?: AppRulesStore.Profile(), pkg in paused)
+                        addView(HaloUi.label(activity, text(trigger), 13f, HaloUi.secondary))
                         isFocusable = true
-                        setOnClickListener { dialog.dismiss(); editProfile(pkg) }
+                        setOnClickListener { editProfile(pkg) }
                     }
                 })
             }
             if (matches.isEmpty()) list.addView(HaloUi.label(activity, text(R.string.disabled_apps_no_apps), 14f, HaloUi.secondary))
         }
-        disabledButton.setOnClickListener { DisabledAppsSettings(activity).show { rows.clear(); render() } }
+        fun refresh() {
+            profiles = store.configuredProfiles()
+            paused = store.pausedPackages()
+            val scopes = actions.appScopes(actions.allActions().map { it.id })
+            configured = profiles.keys + paused + scopes.values.flatMap { it.packages }
+            @Suppress("DEPRECATION")
+            val installed = activity.packageManager.queryIntentActivities(intent, 0).map { it.activityInfo.packageName }
+            val candidates = (configured + installed) - activity.packageName
+            names.keys.retainAll(candidates)
+            candidates.forEach { pkg -> names.getOrPut(pkg) { label(pkg) } }
+            packages = candidates.sortedWith(compareBy<String> { it !in configured }
+                .thenBy { names.getValue(it).lowercase() }.thenBy { it })
+            summary.text = activity.getString(R.string.app_rules_disabled_summary,
+                profiles.values.count { it.trigger == AppRulesStore.TriggerMode.OFF })
+            rows.clear()
+            render()
+        }
+        disabledButton.setOnClickListener { DisabledAppsSettings(activity).show() }
+        search.setText(draft?.getString("query").orEmpty())
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = render()
             override fun afterTextChanged(s: Editable?) = Unit
         })
         onlyConfigured.setOnCheckedChangeListener { _, _ -> render() }
-        search.setText(draft?.getString("query").orEmpty())
-        render()
-        dialog = AlertDialog.Builder(activity).setTitle(R.string.app_rules_hub_title)
+        refresh()
+        val dialog = AlertDialog.Builder(activity).setTitle(R.string.app_rules_hub_title)
             .setView(ScrollView(activity).apply { addView(column) })
             .setNegativeButton(android.R.string.cancel, null).create()
         dialog.show()
         dialog.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener { focused ->
-            if (focused) { rows.clear(); render() }
+            if (focused) refresh()
         }
         AppSettingsDrafts.track(activity, dialog, "profiles") { Bundle().apply {
             putString("query", search.text.toString())
@@ -184,7 +215,8 @@ internal class AppRulesSettings(private val activity: Activity) {
 
     private fun editProfile(pkg: String, draft: Bundle?) {
         val original = store.profile(pkg)
-        var selected = if (draft == null) original.actions else draft.getStringArrayList("actions")
+        var selected = if (draft == null || draft.getBoolean("useSavedActions")) original.actions
+            else draft.getStringArrayList("actions")
         var childSnapshot: (() -> Bundle)? = null
         var childDialog: AlertDialog? = null
         val column = HaloUi.column(activity, 16)
@@ -200,7 +232,7 @@ internal class AppRulesSettings(private val activity: Activity) {
             adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item,
                 listOf(R.string.app_rules_default, R.string.app_rules_auto, R.string.app_rules_button, R.string.app_rules_off).map(::text))
             tag = "app_rules_trigger_mode"
-            setSelection(draft?.getInt("mode") ?: original.trigger.ordinal)
+            setSelection(draft?.getInt("mode", original.trigger.ordinal) ?: original.trigger.ordinal)
         }
         column.addView(mode)
         val actionButton = button("")
@@ -253,7 +285,13 @@ internal class AppRulesSettings(private val activity: Activity) {
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 try {
-                    store.setProfile(pkg, AppRulesStore.Profile(AppRulesStore.TriggerMode.entries[mode.selectedItemPosition], selected))
+                    val current = store.profile(pkg)
+                    val trigger = AppRulesStore.TriggerMode.entries[mode.selectedItemPosition]
+                    val updated = AppRulesStore.Profile(
+                        if (trigger == original.trigger) current.trigger else trigger,
+                        if (selected == original.actions) current.actions else selected
+                    )
+                    if (updated != current) store.setProfile(pkg, updated)
                 } catch (_: IllegalArgumentException) {
                     status.setText(R.string.disabled_apps_invalid)
                     return@setOnClickListener
@@ -265,8 +303,9 @@ internal class AppRulesSettings(private val activity: Activity) {
         dialog.show()
         AppSettingsDrafts.track(activity, dialog, "profile", onDismiss = { childDialog?.dismiss() }) { Bundle().apply {
             putString("package", pkg)
-            putInt("mode", mode.selectedItemPosition)
-            selected?.let { putStringArrayList("actions", ArrayList(it)) }
+            if (mode.selectedItemPosition != original.trigger.ordinal) putInt("mode", mode.selectedItemPosition)
+            if (selected == original.actions) putBoolean("useSavedActions", true)
+            else selected?.let { putStringArrayList("actions", ArrayList(it)) }
             childSnapshot?.let { putBundle("child", it()) }
         } }
         dialog.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener { focused -> if (focused) updateLabel() }

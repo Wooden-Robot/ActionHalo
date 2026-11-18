@@ -16,8 +16,10 @@
     <string name="backup_ux_restore_title">Restore the previous configuration?</string>
     <string name="backup_ux_restore_hint">This replaces your current configuration with the saved settings from before the last import. Permission and temporary pause settings are kept.</string>
     <string name="backup_ux_restored_previous">The configuration from before the last import has been restored.</string>
+    <string name="backup_ux_restore_changed">Another import updated the saved configuration. Tap “Restore settings before last import” to review it again.</string>
     <string name="backup_ux_restore_failed">The previous configuration could not be read or restored. Your saved copy is kept; try importing an exported backup.</string>
     <string name="backup_ux_apply_failed">The import could not be completed. The previous configuration is kept. Check available storage, then try again.</string>
+    <string name="backup_ux_interrupted">The backup operation was interrupted. Check your settings before trying again.</string>
     <string name="backup_ux_rule_change">%1$s: %2$s → %3$s</string>
     <string name="backup_ux_rule_actions">%1$s: action list or order will change</string>
 </resources>

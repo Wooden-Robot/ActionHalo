@@ -53,6 +53,13 @@ class ActionUrlsTest {
         assertEquals("https://example.com:8443/a", ActionUrls.normalizeOpenUrl("example.com:8443/a"))
     }
 
+    @Test fun lowercasesOnlyTheSchemeForAndroidIntentMatching() {
+        assertEquals("https://example.com/Case%2FPath?Q=Value#Top",
+            ActionUrls.normalizeOpenUrl("HTTPS://example.com/Case%2FPath?Q=Value#Top"))
+        assertEquals("http://example.com/Search?Q=A%2FB#Top",
+            ActionUrls.build("hTtP://example.com/Search?Q={text}#Top", "A/B"))
+    }
+
     @Test fun rejectsNonLinksAndNonWebSchemes() {
         listOf(
             "", "some selected text", "hello", "javascript:alert(1)",

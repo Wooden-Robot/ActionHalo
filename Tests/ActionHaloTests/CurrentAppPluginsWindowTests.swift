@@ -44,9 +44,14 @@ final class CurrentAppPluginsWindowTests: GlobalStateTestCase {
         XCTAssertTrue(manager.disabledPluginIDs(forAppBundleID: "com.test.app").isEmpty)
 
         let keyboardButton = try checkbox(in: table)
+        window.orderBack(nil)
         XCTAssertTrue(window.makeFirstResponder(keyboardButton))
-        // Native space-key dispatch requires a live window and system keyboard-navigation settings.
-        XCTAssertTrue(window.firstResponder === keyboardButton)
+        keyboardButton.performClick(nil)
+        XCTAssertEqual(changeCount, 3)
+        XCTAssertTrue(window.firstResponder === (try checkbox(in: table)))
+        manager.plugins = [first]
+        NotificationCenter.default.post(name: PluginManager.pluginsReloadedNotification, object: manager)
+        XCTAssertTrue(window.firstResponder === search || window.firstResponder === search.currentEditor())
         XCTAssertTrue(first.isEnabled)
         XCTAssertTrue(second.isEnabled)
     }

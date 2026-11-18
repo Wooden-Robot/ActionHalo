@@ -16,8 +16,10 @@
     <string name="backup_ux_restore_title">恢复导入前的配置？</string>
     <string name="backup_ux_restore_hint">将以保存的旧配置替换当前配置，权限和临时暂停状态保持不变。</string>
     <string name="backup_ux_restored_previous">已恢复上次导入前的配置。</string>
+    <string name="backup_ux_restore_changed">另一次导入已更新备份。请再次点按“恢复上次导入前的配置”，核对后再恢复。</string>
     <string name="backup_ux_restore_failed">无法读取或恢复旧配置。已保留原有副本，可尝试导入自行导出的备份。</string>
     <string name="backup_ux_apply_failed">未能完成导入，已保留原有配置副本。请检查可用存储空间后重试。</string>
+    <string name="backup_ux_interrupted">备份操作已中断。请检查当前配置，再重试。</string>
     <string name="backup_ux_rule_change">%1$s：%2$s → %3$s</string>
     <string name="backup_ux_rule_actions">%1$s：动作列表或顺序将更改</string>
 </resources>

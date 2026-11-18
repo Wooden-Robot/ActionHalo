@@ -3,7 +3,7 @@ import XCTest
 
 final class UpdateCheckerTests: XCTestCase {
     @MainActor
-    private final class FakeUpdateDriver: UpdateDriving {
+    final class FakeUpdateDriver: UpdateDriving {
         var automaticallyChecksForUpdates: Bool
         var canCheckForUpdates: Bool
         private(set) var checkCount = 0

@@ -151,6 +151,26 @@ class ConfigurationBackupTest {
         } finally { directory.deleteRecursively() }
     }
 
+    @Test fun exportUsesCompactJsonWhenIndentationWouldExceedTheImportLimit() {
+        val store = ActionStore(context)
+        repeat(140) { store.addCustom("Lookup $it", "https://example.com/$it?q={text}") }
+        val backup = ConfigurationBackup(context)
+        val document = JSONObject(backup.export())
+        val orderedIds = JSONArray(store.allActions().map { it.id })
+        val profiles = document.getJSONObject("appRules")
+        repeat(135) { index ->
+            profiles.put("org.example.reader$index", JSONObject().put("trigger", "BUTTON").put("actions", orderedIds))
+        }
+        val compact = document.toString().toByteArray(Charsets.UTF_8)
+        assertTrue(compact.size <= ConfigurationBackup.MAX_BYTES)
+        assertTrue(document.toString(2).toByteArray(Charsets.UTF_8).size > ConfigurationBackup.MAX_BYTES)
+
+        backup.restore(backup.read(compact.inputStream()))
+        val exported = backup.read(backup.export().byteInputStream(Charsets.UTF_8))
+        assertTrue(backup.changes(exported).isEmpty)
+        assertEquals(135, exported.getJSONObject("appRules").length())
+    }
+
     @Test fun oversizedTrailingInvalidUtf8AndEmptyFilesAreRejectedWithoutInitializingPreferences() {
         val backup = ConfigurationBackup(context)
         val original = savedState()

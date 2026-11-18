@@ -606,7 +606,20 @@ class SelectionAccessibilityService : AccessibilityService() {
             } else clearSelection()
             return
         }
-        if (ActionExecutor.execute(view.context, action, view.selectedText, view::showActionError, selection?.key?.packageName)) {
+        val sourcePackage = selection?.key?.packageName
+        val currentActions = appRules.actionsFor(sourcePackage, ActionStore(view.context).allActions())
+        if (action !in currentActions) {
+            if (currentActions.isEmpty()) {
+                Toast.makeText(view.context, R.string.no_actions, Toast.LENGTH_SHORT).show()
+                dismissCurrentSelection()
+            } else {
+                view.setActions(currentActions)
+                view.beginInteractionSession()
+                view.showActionError(R.string.actions_changed)
+            }
+            return
+        }
+        if (ActionExecutor.execute(view.context, action, view.selectedText, view::showActionError, sourcePackage)) {
             if (HaloAppearance.keepAfterCopy(this, action)) {
                 view.beginInteractionSession()
                 view.showActionFeedback(R.string.action_copied)
@@ -811,7 +824,7 @@ class SelectionAccessibilityService : AccessibilityService() {
         SelectionDiagnostics.reset()
         TelegramCopyDiagnostics.reset()
         val context = HaloUi.localizedContext(this)
-        val actions = ActionStore(context).actions()
+        val actions = appRules.actionsFor(null, ActionStore(context).allActions())
         if (actions.isEmpty()) {
             SelectionDiagnostics.record(SelectionDiagnostics.Result.NO_ACTIONS)
             return false

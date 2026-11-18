@@ -1,4 +1,5 @@
 import Cocoa
+import Carbon
 import Foundation
 
 class ShortcutRecorderField: NSView {
@@ -8,7 +9,7 @@ class ShortcutRecorderField: NSView {
     private var recordedKeyCombo = ""
     
     // For Carbon-based global hotkey registration
-    var onKeyComboRecorded: ((UInt32, UInt32) -> Void)?
+    var onKeyComboRecorded: ((UInt32, UInt32) -> Bool)?
     var requiresGlobalHotkeyModifier = false
     
     private var eventMonitor: Any?
@@ -152,13 +153,7 @@ class ShortcutRecorderField: NSView {
             return
         }
         
-        // Collect modifiers
         let flags = event.modifierFlags
-        var mods: [String] = []
-        if flags.contains(.control) { mods.append("Control") }
-        if flags.contains(.option) { mods.append("Option") }
-        if flags.contains(.shift) { mods.append("Shift") }
-        if flags.contains(.command) { mods.append("Command") }
         
         // Use the execution map's base key; Shift's "+" or "?" is not a saved key.
         var keyName = PluginKeyCombo.keyName(for: keycode)?.capitalized ?? ""
@@ -172,28 +167,50 @@ class ShortcutRecorderField: NSView {
             keyName = chars.uppercased()
         }
         
-        if keyName.isEmpty { return }
-        
-        // Convert NSEvent modifier flags to Carbon modifier flags
-        var carbonMods: UInt32 = 0
-        if flags.contains(.command) { carbonMods |= 0x0100 } // cmdKey
-        if flags.contains(.shift) { carbonMods |= 0x0200 }   // shiftKey
-        if flags.contains(.option) { carbonMods |= 0x0800 }  // optionKey
-        if flags.contains(.control) { carbonMods |= 0x1000 } // controlKey
+        guard !keyName.isEmpty else { return }
+        var modifiers: UInt32 = 0
+        if flags.contains(.command) { modifiers |= UInt32(cmdKey) }
+        if flags.contains(.shift) { modifiers |= UInt32(shiftKey) }
+        if flags.contains(.option) { modifiers |= UInt32(optionKey) }
+        if flags.contains(.control) { modifiers |= UInt32(controlKey) }
+        record(keyCode: UInt32(keycode), modifiers: modifiers, keyName: keyName)
+    }
 
+    func recordRegisteredHotkey(keyCode: UInt32, modifiers: UInt32) -> Bool {
+        guard isRecording, window?.firstResponder === self else { return false }
+        if let keyName = PluginKeyCombo.keyName(for: UInt16(keyCode))?.capitalized {
+            record(keyCode: keyCode, modifiers: modifiers, keyName: keyName)
+        } else if requiresGlobalHotkeyModifier {
+            record(keyCode: keyCode, modifiers: modifiers, keyName: "Key\(keyCode)")
+        }
+        return true
+    }
+
+    private func record(keyCode: UInt32, modifiers: UInt32, keyName: String) {
         if requiresGlobalHotkeyModifier,
-           !HotkeyManager.hasRequiredGlobalHotkeyModifier(carbonMods) {
+           !HotkeyManager.hasRequiredGlobalHotkeyModifier(modifiers) {
             label.stringValue = "Needs to include ⌘/⌥/⌃ modifiers".localized
             label.textColor = .systemOrange
             return
         }
 
+        var mods: [String] = []
+        if modifiers & UInt32(controlKey) != 0 { mods.append("Control") }
+        if modifiers & UInt32(optionKey) != 0 { mods.append("Option") }
+        if modifiers & UInt32(shiftKey) != 0 { mods.append("Shift") }
+        if modifiers & UInt32(cmdKey) != 0 { mods.append("Command") }
+        let previousCombo = recordedKeyCombo
         recordedKeyCombo = (mods + [keyName]).joined(separator: "+")
+        if onKeyComboRecorded?(keyCode, modifiers) == false {
+            recordedKeyCombo = previousCombo
+            if isRecording { _ = becomeFirstResponder() }
+            return
+        }
         updateLabelFromState()
-        onKeyComboRecorded?(UInt32(event.keyCode), carbonMods)
         
         // Unfocus after recording.
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window?.firstResponder === self else { return }
             self.window?.makeFirstResponder(nil)
         }
     }
@@ -281,12 +298,13 @@ enum PluginDeletionPrompt: Equatable {
 
 /// A visual editor window for creating and modifying ActionHalo plugins
 final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate, NSTextViewDelegate {
-    static let maximumEditableScriptBytes = 1 * 1024 * 1024
+    nonisolated static let maximumEditableScriptBytes = 1 * 1024 * 1024
 
     enum PluginPackageWriteError: LocalizedError, Sendable {
         case unsafeTemplate
         case invalidConfiguration
         case unsafeDestination
+        case sourceChanged
 
         var errorDescription: String? {
             switch self {
@@ -296,11 +314,35 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
                 return "The saved plugin configuration failed final validation.".localized
             case .unsafeDestination:
                 return "The plugin destination is outside the managed plugin directory.".localized
+            case .sourceChanged:
+                return "The plugin changed or was moved. Your draft is still open. Reopen the plugin to edit its current version.".localized
+            }
+        }
+    }
+
+    private struct EditorSource: Equatable, Sendable {
+        let config: PluginConfig
+        let script: String?
+        let hasCustomIcon: Bool
+
+        static func read(_ plugin: Plugin) -> Self {
+            let action = plugin.config.action
+            let script = (action.type == .shellScript || action.type == .applescript)
+                ? PluginEditorWindow.editableScriptContent(for: action, pluginDirectoryURL: plugin.directoryURL) : nil
+            return Self(config: plugin.config, script: script, hasCustomIcon: FileManager.default.fileExists(
+                atPath: plugin.directoryURL.appendingPathComponent("icon.png").path))
+        }
+
+        func validate(at url: URL) throws {
+            let source: PluginPackageSource = PluginManager.isBuiltInPluginDirectory(url) ? .bundled : .external
+            guard let current = PluginLoader.load(from: url, source: source), Self.read(current) == self else {
+                throw PluginPackageWriteError.sourceChanged
             }
         }
     }
 
     private var editingPlugin: Plugin?
+    private var editingSource: EditorSource?
     
     // UI Elements
     private let nameField = NSTextField()
@@ -336,6 +378,7 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
     /// Initializes the editor. If `plugin` is nil, it starts in "New Plugin" mode.
     init(plugin: Plugin? = nil) {
         self.editingPlugin = plugin
+        self.editingSource = plugin.map(EditorSource.read)
         
         let width: CGFloat = 400
         let height: CGFloat = 620
@@ -553,6 +596,7 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
         shortcutField.onKeyComboRecorded = { [weak self] _, _ in
             self?.recordUserEdit()
             self?.updateSaveAvailability()
+            return true
         }
         cv.addSubview(shortcutField)
         
@@ -691,7 +735,7 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
         identifierField.stringValue = p.id
         let iconName = p.iconName
         let customIconPath = p.directoryURL.appendingPathComponent("icon.png")
-        if FileManager.default.fileExists(atPath: customIconPath.path) {
+        if editingSource?.hasCustomIcon == true {
             selectCustomIcon(at: customIconPath)
         } else {
             if iconPopUp.itemTitles.contains(iconName) {
@@ -710,18 +754,9 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
         case .url:
             typePopUp.selectItem(at: 0)
             contentTextView.string = p.config.action.url ?? ""
-        case .shellScript:
-            typePopUp.selectItem(at: 1)
-            contentTextView.string = Self.editableScriptContent(
-                for: p.config.action,
-                pluginDirectoryURL: p.directoryURL
-            ) ?? ""
-        case .applescript:
-            typePopUp.selectItem(at: 2)
-            contentTextView.string = Self.editableScriptContent(
-                for: p.config.action,
-                pluginDirectoryURL: p.directoryURL
-            ) ?? ""
+        case .shellScript, .applescript:
+            typePopUp.selectItem(at: p.config.action.type == .shellScript ? 1 : 2)
+            contentTextView.string = editingSource?.script ?? ""
         case .keyCombo:
             typePopUp.selectItem(at: 3)
             let key = p.config.action.key ?? ""
@@ -748,7 +783,7 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
         updateSaveAvailability()
     }
 
-    static func editableScriptContent(
+    nonisolated static func editableScriptContent(
         for action: PluginActionConfig,
         pluginDirectoryURL: URL,
         maximumFileBytes: Int = maximumEditableScriptBytes
@@ -1113,6 +1148,7 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
         }
         let editingPluginWasNil = (editingPlugin == nil)
         let templateURL = editingPlugin?.directoryURL
+        let expectedSource = editingSource
         let customIconSourceURL = customIconURL
         let configData: Data
         do {
@@ -1133,11 +1169,18 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
         identifierField.isEnabled = false
         updateSaveAvailability()
 
-        let finishSave: @MainActor @Sendable (String?) -> Void = { [weak self] errorMessage in
+        let finishSave: @MainActor @Sendable (Plugin?, String?) -> Void = { [weak self] written, errorMessage in
             guard let self else { return }
             self.isPersisting = false
+            if let written {
+                self.editingPlugin = written
+                self.editingSource = EditorSource(config: written.config, script: scriptFileName == nil ? nil : content,
+                                                  hasCustomIcon: isCustomIcon)
+                self.identifierField.isEnabled = false
+                if editingPluginWasNil { self.title = "Edit Plugin".localized }
+            }
             if let errorMessage {
-                self.identifierField.isEnabled = identifierWasEnabled
+                if written == nil { self.identifierField.isEnabled = identifierWasEnabled }
                 self.updateSaveAvailability()
                 self.showError(String(format: "Failed to write plugin: %@".localized, errorMessage))
             } else {
@@ -1146,12 +1189,6 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
                 self.isDocumentEdited = self.dirtyState.hasUnsavedChanges
 
                 if self.dirtyState.hasUnsavedChanges {
-                    if editingPluginWasNil {
-                        self.editingPlugin = PluginManager.shared.plugins.first { $0.id == id }
-                            ?? PluginLoader.load(from: bundleURL)
-                        self.title = "Edit Plugin".localized
-                    }
-                    self.identifierField.isEnabled = false
                     self.refreshEditingPluginTrustStatus()
                     self.updateSaveAvailability()
                 } else {
@@ -1166,14 +1203,21 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
                     throw PluginManager.PluginMutationError.busy
                 }
                 defer { PluginManager.endPluginMutation() }
-                if editingPluginWasNil, FileManager.default.fileExists(atPath: bundleURL.path) {
+                if let templateURL, let expectedSource {
+                    try expectedSource.validate(at: templateURL)
+                    if !PluginManager.sameFileURL(templateURL, bundleURL),
+                       PluginManager.shared.userPluginURL(for: id) != nil ||
+                       (UserDefaults.standard.stringArray(forKey: "deletedBuiltInPlugins") ?? []).contains(id) {
+                        throw PluginPackageWriteError.sourceChanged
+                    }
+                } else if FileManager.default.fileExists(atPath: bundleURL.path) || PluginManager.shared.userPluginURL(for: id) != nil {
                     Task { @MainActor in
-                        finishSave("A plugin with this identifier already exists".localized)
+                        finishSave(nil, "A plugin with this identifier already exists".localized)
                     }
                     return
                 }
 
-                try Self.writePluginPackageAtomically(
+                let written = try Self.writePluginPackageAtomically(
                     bundleURL: bundleURL,
                     templateURL: templateURL,
                     configData: configData,
@@ -1190,12 +1234,12 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
                 }
                 if cleanupError != nil { PluginManager.shared.reloadPlugins() }
                 Task { @MainActor in
-                    finishSave(cleanupMessage)
+                    finishSave(written, cleanupMessage)
                 }
             } catch {
                 let message = error.localizedDescription
                 Task { @MainActor in
-                    finishSave(message)
+                    finishSave(nil, message)
                 }
             }
         }
@@ -1324,7 +1368,7 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
         return result
     }
 
-    nonisolated static func writePluginPackageAtomically(
+    @discardableResult nonisolated static func writePluginPackageAtomically(
         bundleURL: URL,
         templateURL: URL?,
         configData: Data,
@@ -1333,7 +1377,7 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
         customIconSourceURL: URL?,
         shouldKeepCustomIcon: Bool,
         fileManager: FileManager = .default
-    ) throws {
+    ) throws -> Plugin {
         guard PluginManager.tryBeginPluginMutation() else {
             throw PluginManager.PluginMutationError.busy
         }
@@ -1386,7 +1430,8 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
             }
         }
 
-        if let templateURL, fileManager.fileExists(atPath: templateURL.path) {
+        if let templateURL {
+            guard fileManager.fileExists(atPath: templateURL.path) else { throw PluginPackageWriteError.sourceChanged }
             try fileManager.copyItem(at: templateURL, to: stagingURL)
         } else {
             try fileManager.createDirectory(at: stagingURL, withIntermediateDirectories: true)
@@ -1443,7 +1488,11 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
         }
 
         do {
-            if fileManager.fileExists(atPath: bundleURL.path) {
+            let replacingSource = templateURL.map { PluginManager.sameFileURL($0, bundleURL) } ?? false
+            guard fileManager.fileExists(atPath: bundleURL.path) == replacingSource else {
+                throw PluginPackageWriteError.sourceChanged
+            }
+            if replacingSource {
                 try PluginManager.movePluginPackagePreservingPermissions(at: bundleURL, to: backupURL, fileManager: fileManager)
             }
             try PluginManager.movePluginPackagePreservingPermissions(at: stagingURL, to: bundleURL, fileManager: fileManager)
@@ -1458,6 +1507,7 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
             )
             throw error
         }
+        return Plugin(config: stagedPlugin.config, action: stagedPlugin.action, directoryURL: bundleURL)
     }
 
     nonisolated private static func withWritableStagingDirectory(
@@ -1502,12 +1552,14 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
         alert.addButton(withTitle: "Cancel".localized)
         
         if alert.runModal() == .alertFirstButtonReturn {
-            deletePluginAfterConfirmation(p)
+            deletePluginAfterConfirmation(p, prompt: prompt)
         }
     }
 
-    func deletePluginAfterConfirmation(_ plugin: Plugin) {
+    func deletePluginAfterConfirmation(_ plugin: Plugin, prompt: PluginDeletionPrompt? = nil) {
         guard !isPersisting else { return }
+        let expectedSource = editingSource
+        let expectingUserOverride = (prompt ?? PluginDeletionPrompt(plugin: plugin)) != .hideBuiltIn
         isPersisting = true
         updateSaveAvailability()
 
@@ -1524,7 +1576,10 @@ final class PluginEditorWindow: NSWindow, NSWindowDelegate, NSTextFieldDelegate,
         }
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                try PluginManager.shared.deletePlugin(plugin)
+                guard PluginManager.tryBeginPluginMutation() else { throw PluginManager.PluginMutationError.busy }
+                defer { PluginManager.endPluginMutation() }
+                try expectedSource?.validate(at: plugin.directoryURL)
+                try PluginManager.shared.deletePlugin(plugin, expectingUserOverride: expectingUserOverride)
                 Task { @MainActor in
                     finishDelete(nil)
                 }

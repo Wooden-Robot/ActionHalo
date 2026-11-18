@@ -17,9 +17,14 @@ internal object AppSettingsDrafts {
         dialog.setOnDismissListener { entries[activity]?.remove(entry); onDismiss() }
     }
 
-    fun save(activity: Activity, state: Bundle) {
-        state.putParcelableArrayList(KEY, ArrayList(entries[activity].orEmpty()
-            .filter { it.dialog.isShowing }.map { entry -> entry.snapshot().apply { putString("kind", entry.kind) } }))
+    fun save(activity: Activity, state: Bundle, maximumQueryLength: Int) {
+        val drafts = entries[activity].orEmpty().filter { it.dialog.isShowing }.map { entry ->
+            entry.snapshot().apply {
+                if (getString("query").orEmpty().length > maximumQueryLength) remove("query")
+                putString("kind", entry.kind)
+            }
+        }
+        state.putParcelableArrayList(KEY, ArrayList(drafts))
     }
 
     @Suppress("DEPRECATION")

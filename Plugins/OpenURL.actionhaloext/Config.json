@@ -16,6 +16,6 @@
     },
     "filter": {
         "minLength": 5,
-        "regex": "^(https?://|www\\.)[^\\s]+"
+        "regex": "^\\s*(?:[Hh][Tt][Tt][Pp][Ss]?://|[Ww][Ww][Ww]\\.)\\S+\\s*$"
     }
 }

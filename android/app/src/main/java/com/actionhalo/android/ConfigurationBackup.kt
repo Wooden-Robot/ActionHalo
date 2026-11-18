@@ -14,6 +14,7 @@ import java.util.UUID
 
 /** Only user configuration crosses this boundary; permissions and runtime state stay on this phone. */
 internal class ConfigurationBackup(private val context: Context) {
+    class RestorePointChanged : IllegalStateException()
     private val store = ActionStore(context, initializeDefaults = false)
     private val settings = context.getSharedPreferences(HaloAppearance.SETTINGS_NAME, Context.MODE_PRIVATE)
     private val rules = context.getSharedPreferences("app_rules", Context.MODE_PRIVATE)
@@ -29,7 +30,10 @@ internal class ConfigurationBackup(private val context: Context) {
 
     fun changes(document: JSONObject): Changes {
         val incoming = validate(document)
-        val current = JSONObject(export())
+        return changes(JSONObject(export()), incoming)
+    }
+
+    private fun changes(current: JSONObject, incoming: JSONObject): Changes {
         val before = current.getJSONObject("actions")
         val after = incoming.getJSONObject("actions")
         val beforeIds = store.snapshotActionIds(before)
@@ -63,7 +67,9 @@ internal class ConfigurationBackup(private val context: Context) {
     }
 
     fun preview(document: JSONObject): String {
-        val changes = changes(document)
+        val incoming = validate(document)
+        val current = JSONObject(export())
+        val changes = changes(current, incoming)
         if (changes.isEmpty) return context.getString(R.string.backup_ux_no_changes)
         val sections = mutableListOf<String>()
         fun append(title: Int, values: List<String>) {
@@ -79,8 +85,8 @@ internal class ConfigurationBackup(private val context: Context) {
         append(R.string.backup_ux_removed_actions, changes.removedActions)
         append(R.string.backup_ux_disabled_apps, changes.newlyDisabledApps.map(::appName))
         append(R.string.backup_ux_enabled_apps, changes.enabledAgainApps.map(::appName))
-        val oldRules = JSONObject(export()).getJSONObject("appRules")
-        val newRules = document.getJSONObject("appRules")
+        val oldRules = current.getJSONObject("appRules")
+        val newRules = incoming.getJSONObject("appRules")
         fun trigger(profile: JSONObject?): String = context.getString(when (profile?.optString("trigger")) {
             "AUTO" -> R.string.app_rules_auto
             "BUTTON" -> R.string.app_rules_button
@@ -116,8 +122,12 @@ internal class ConfigurationBackup(private val context: Context) {
 
     fun hasPrevious(): Boolean = File(localDirectory, "before-import.json").exists() ||
         File(localDirectory, "before-import.json.bak").exists()
-    fun previous(): JSONObject = readLocal("before-import.json")
-    fun restorePrevious() = synchronized(IMPORT_LOCK) { restore(previous()) }
+    fun previous(): JSONObject = synchronized(IMPORT_LOCK) { readLocal("before-import.json") }
+    fun restorePrevious(reviewed: JSONObject? = null) = synchronized(IMPORT_LOCK) {
+        val saved = previous()
+        if (reviewed != null && !sameJson(saved, reviewed)) throw RestorePointChanged()
+        restore(saved)
+    }
 
     fun stageImport(document: JSONObject): String {
         val checked = read(document.toString().byteInputStream(StandardCharsets.UTF_8))
@@ -151,13 +161,13 @@ internal class ConfigurationBackup(private val context: Context) {
     private fun writeLocal(name: String, encoded: String) {
         val bytes = encoded.toByteArray(StandardCharsets.UTF_8)
         // Validate the exact bytes which will be recoverable after a process restart.
-        read(bytes.inputStream())
+        val expected = read(bytes.inputStream())
         check(localDirectory.isDirectory || localDirectory.mkdirs()) { "Cannot create local backup directory" }
         val file = AtomicFile(File(localDirectory, name))
         val output = file.startWrite()
         try { output.write(bytes); file.finishWrite(output) }
         catch (failure: Exception) { file.failWrite(output); throw failure }
-        check(sameJson(readLocal(name), read(bytes.inputStream()))) { "Local backup was not saved" }
+        check(sameJson(readLocal(name), expected)) { "Local backup was not saved" }
     }
 
     private fun sameJson(a: Any?, b: Any?): Boolean = when {
@@ -181,7 +191,7 @@ internal class ConfigurationBackup(private val context: Context) {
         }
         val destinations = ActionDestinations(context).snapshot()
         destinations.keys().asSequence().toList().filterNot { it in ids }.forEach(destinations::remove)
-        return JSONObject().apply {
+        val document = JSONObject().apply {
             put("format", FORMAT)
             put("version", VERSION)
             put("actions", actions)
@@ -190,9 +200,11 @@ internal class ConfigurationBackup(private val context: Context) {
             })
             put("appRules", profiles)
             put("destinations", destinations)
-        }.let { validate(it).toString(2) }.also {
-            require(it.toByteArray(StandardCharsets.UTF_8).size <= MAX_BYTES)
         }
+        val checked = validate(document)
+        val formatted = checked.toString(2)
+        if (formatted.toByteArray(StandardCharsets.UTF_8).size <= MAX_BYTES) return formatted
+        return checked.toString().also { require(it.toByteArray(StandardCharsets.UTF_8).size <= MAX_BYTES) }
     }
 
     fun read(input: InputStream): JSONObject {

@@ -201,7 +201,6 @@ final class PluginListMenuView: NSView, NSTableViewDelegate, NSTableViewDataSour
         guard row >= 0 && row < orderedPlugins.count else { return }
         let plugin = orderedPlugins[row]
         PluginManager.shared.setPluginEnabled(plugin.id, enabled: !plugin.isEnabled)
-        tableView.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
     }
     
     @objc private func editPluginClicked(_ sender: NSButton) {
@@ -449,10 +448,9 @@ final class PluginListMenuView: NSView, NSTableViewDelegate, NSTableViewDataSour
         alert.addButton(withTitle: prompt.confirmationTitle)
         alert.addButton(withTitle: "Cancel".localized)
         
-        let response = self.window != nil ? alert.runModal() : alert.runModal()
-        if response == .alertFirstButtonReturn {
+        if alert.runModal() == .alertFirstButtonReturn {
             do {
-                try PluginManager.shared.deletePlugin(plugin)
+                try PluginManager.shared.deletePlugin(plugin, expectingUserOverride: prompt != .hideBuiltIn)
             } catch {
                 let errAlert = NSAlert()
                 errAlert.messageText = "Delete Failed".localized

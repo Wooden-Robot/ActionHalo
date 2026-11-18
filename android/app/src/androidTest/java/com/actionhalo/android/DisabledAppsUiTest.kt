@@ -131,6 +131,30 @@ class DisabledAppsUiTest {
         }
     }
 
+    @Test fun savingAfterRotationMergesOnlyTheAppsChangedInThisDialog() {
+        val store = AppRulesStore(context)
+        val enabledElsewhere = "org.example.reenabled"
+        val disabledElsewhere = "org.example.newlydisabled"
+        val disabledAfterRotation = "org.example.later"
+        store.setDisabledPackages(setOf(first, enabledElsewhere))
+        store.setProfile(second, Profile(TriggerMode.BUTTON))
+        withActivity { scenario ->
+            val dialog = openDialog(scenario)
+            scenario.onActivity {
+                checkbox(dialog, first).isChecked = false
+                checkbox(dialog, second).isChecked = true
+                store.setDisabledPackages(setOf(first, disabledElsewhere))
+            }
+            scenario.recreate()
+            scenario.onActivity { activity ->
+                val restored = AppSettingsDrafts.dialogs(activity).last()
+                store.setDisabledPackages(store.disabledPackages() + disabledAfterRotation)
+                restored.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+                assertEquals(setOf(second, disabledElsewhere, disabledAfterRotation), store.disabledPackages())
+            }
+        }
+    }
+
     @Test fun appRulesHubAndItsDisabledAppsEntryAreAvailableOnHomeAndTriggerSettings() {
         listOf(MainActivity.Page.HOME, MainActivity.Page.TRIGGERS).forEach { page ->
             ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, page)).use { scenario ->

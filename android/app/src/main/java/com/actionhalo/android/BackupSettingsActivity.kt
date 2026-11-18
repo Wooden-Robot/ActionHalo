@@ -24,7 +24,7 @@ class BackupSettingsActivity : Activity() {
     private var previewingPrevious = false
     private var confirmation: AlertDialog? = null
 
-    private data class Prepared(val token: String, val document: JSONObject)
+    private data class Prepared(val token: String?, val document: JSONObject, val preview: String)
     private class Work(val code: Int) {
         var result: Result<Prepared?>? = null
         var listener: (() -> Unit)? = null
@@ -54,7 +54,7 @@ class BackupSettingsActivity : Activity() {
         }
         content.addView(importButton, LinearLayout.LayoutParams(-1, -2))
         undo = HaloUi.button(this, getString(R.string.backup_ux_restore_previous)).apply {
-            setOnClickListener { runTask(PREVIEW_UNDO) { Prepared("", backup.previous()) } }
+            setOnClickListener { previewSavedImport(null) }
         }
         content.addView(undo, LinearLayout.LayoutParams(-1, -2))
         content.addView(HaloUi.label(this, getString(R.string.backup_ux_local_copy), 14f, HaloUi.secondary))
@@ -70,10 +70,14 @@ class BackupSettingsActivity : Activity() {
         work = lastNonConfigurationInstance as? Work
         val retained = work
         if (retained != null) {
+            status.setText(R.string.backup_working)
             attach(retained)
             if (retained.result != null) deliver(retained)
-        } else if (previewingPrevious) runTask(PREVIEW_UNDO) { Prepared("", backup.previous()) }
-        else pendingToken?.let { token -> runTask(PREVIEW_IMPORT) { Prepared(token, backup.pendingImport(token)) } }
+        } else if (previewingPrevious || pendingToken != null) {
+            previewSavedImport(pendingToken)
+        } else if (savedInstanceState?.getBoolean(WORK_IN_PROGRESS) == true || status.text == getString(R.string.backup_working)) {
+            status.setText(R.string.backup_ux_interrupted)
+        }
         updateControls()
     }
 
@@ -84,7 +88,8 @@ class BackupSettingsActivity : Activity() {
         super.onSaveInstanceState(outState)
         pendingToken?.let { outState.putString(PENDING, it) }
         outState.putBoolean(PREVIOUS_PREVIEW, previewingPrevious)
-        outState.putString(STATUS, status.text.toString())
+        outState.putBoolean(WORK_IN_PROGRESS, work != null)
+        if (work == null) outState.putString(STATUS, status.text.toString())
     }
 
     override fun onDestroy() {
@@ -109,6 +114,14 @@ class BackupSettingsActivity : Activity() {
         catch (_: ActivityNotFoundException) { status.setText(R.string.backup_picker_unavailable) }
     }
 
+    private fun previewSavedImport(token: String?) {
+        val engine = backup
+        runTask(if (token == null) PREVIEW_UNDO else PREVIEW_IMPORT) {
+            val document = if (token == null) engine.previous() else engine.pendingImport(token)
+            Prepared(token, document, engine.preview(document))
+        }
+    }
+
     @Deprecated("Platform result API is retained for Android 8 without an extra dependency")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -123,7 +136,8 @@ class BackupSettingsActivity : Activity() {
                 null
             } else {
                 val document = requireNotNull(resolver.openInputStream(uri)).use { engine.read(it) }
-                Prepared(engine.stageImport(document), document)
+                val preview = engine.preview(document)
+                Prepared(engine.stageImport(document), document, preview)
             }
         }
     }
@@ -140,7 +154,7 @@ class BackupSettingsActivity : Activity() {
             val result = runCatching(operation)
             Handler(Looper.getMainLooper()).post {
                 task.result = result
-                if (task.abandoned) result.getOrNull()?.token?.takeIf { it.isNotEmpty() }?.let {
+                if (task.abandoned) result.getOrNull()?.token?.let {
                     runCatching { engine.discardPendingImport(it) }
                 } else task.listener?.invoke()
             }
@@ -157,9 +171,9 @@ class BackupSettingsActivity : Activity() {
         result.fold(onSuccess = { prepared ->
             when {
                 prepared != null -> {
-                    pendingToken = prepared.token.takeIf { it.isNotEmpty() }
+                    pendingToken = prepared.token
                     status.text = ""
-                    confirmImport(prepared.document, task.code == PREVIEW_UNDO)
+                    confirmImport(prepared, task.code == PREVIEW_UNDO)
                 }
                 task.code == EXPORT -> status.setText(R.string.backup_exported)
                 task.code == RESTORE_UNDO -> status.setText(R.string.backup_ux_restored_previous)
@@ -168,7 +182,8 @@ class BackupSettingsActivity : Activity() {
         }, onFailure = {
             status.setText(when (task.code) {
                 EXPORT -> R.string.backup_export_failed
-                RESTORE_UNDO, PREVIEW_UNDO -> R.string.backup_ux_restore_failed
+                RESTORE_UNDO, PREVIEW_UNDO -> if (it is ConfigurationBackup.RestorePointChanged)
+                    R.string.backup_ux_restore_changed else R.string.backup_ux_restore_failed
                 APPLY_IMPORT -> R.string.backup_ux_apply_failed
                 else -> R.string.backup_import_failed
             })
@@ -176,14 +191,10 @@ class BackupSettingsActivity : Activity() {
         updateControls()
     }
 
-    private fun confirmImport(document: JSONObject, restoringPrevious: Boolean = false) {
+    private fun confirmImport(prepared: Prepared, restoringPrevious: Boolean) {
         previewingPrevious = restoringPrevious
-        val preview = runCatching { backup.preview(document) }.getOrElse {
-            status.setText(R.string.backup_import_failed)
-            return
-        }
         val column = HaloUi.column(this, 20)
-        column.addView(HaloUi.label(this, preview, 15f))
+        column.addView(HaloUi.label(this, prepared.preview, 15f))
         column.addView(HaloUi.label(this, getString(if (restoringPrevious) R.string.backup_ux_restore_hint
             else R.string.backup_ux_preview_hint), 14f, HaloUi.secondary))
         fun discard() {
@@ -202,7 +213,7 @@ class BackupSettingsActivity : Activity() {
                 previewingPrevious = false
                 val engine = backup
                 runTask(if (restoringPrevious) RESTORE_UNDO else APPLY_IMPORT) {
-                    if (restoringPrevious) engine.restorePrevious() else engine.restoreWithUndo(document)
+                    if (restoringPrevious) engine.restorePrevious(prepared.document) else engine.restoreWithUndo(prepared.document)
                     token?.let(engine::discardPendingImport)
                     null
                 }
@@ -218,6 +229,7 @@ class BackupSettingsActivity : Activity() {
         private const val RESTORE_UNDO = 706
         private const val PENDING = "pending_import_token"
         private const val STATUS = "backup_status"
+        private const val WORK_IN_PROGRESS = "backup_work_in_progress"
         private const val PREVIOUS_PREVIEW = "previous_configuration_preview"
     }
 }

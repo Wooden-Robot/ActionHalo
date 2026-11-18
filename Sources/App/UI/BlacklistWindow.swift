@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 final class BlacklistWindow: NSWindowController, NSTableViewDelegate, NSTableViewDataSource {
     
     private let tableView = NSTableView()
+    private let addButton = NSButton(frame: NSRect(x: 350, y: 257, width: 30, height: 24))
     private var excludedApps: [String] = []
     private let rowHeight: CGFloat = 40
     
@@ -44,18 +45,20 @@ final class BlacklistWindow: NSWindowController, NSTableViewDelegate, NSTableVie
         contentView.addSubview(label)
         
         // Add App Button (+)
-        let addBtn = NSButton(frame: NSRect(x: 350, y: 257, width: 30, height: 24))
-        addBtn.autoresizingMask = [.minXMargin, .minYMargin]
-        addBtn.bezelStyle = .inline
-        addBtn.isBordered = false
-        addBtn.title = ""
-        if let addIcon = NSImage(systemSymbolName: "plus.circle.fill", accessibilityDescription: "Add App") {
-            addBtn.image = addIcon.withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
+        addButton.autoresizingMask = [.minXMargin, .minYMargin]
+        addButton.bezelStyle = .inline
+        addButton.isBordered = false
+        addButton.title = ""
+        let addLabel = "Please select the application to disable ActionHalo in".localized
+        addButton.setAccessibilityLabel(addLabel)
+        addButton.toolTip = addLabel
+        if let addIcon = NSImage(systemSymbolName: "plus.circle.fill", accessibilityDescription: nil) {
+            addButton.image = addIcon.withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
         }
-        addBtn.contentTintColor = .systemBlue
-        addBtn.target = self
-        addBtn.action = #selector(addAppClicked)
-        contentView.addSubview(addBtn)
+        addButton.contentTintColor = .systemBlue
+        addButton.target = self
+        addButton.action = #selector(addAppClicked)
+        contentView.addSubview(addButton)
         
         // ScrollView + TableView
         let scrollView = NSScrollView(frame: NSRect(x: 20, y: 20, width: 360, height: 210))
@@ -145,7 +148,10 @@ final class BlacklistWindow: NSWindowController, NSTableViewDelegate, NSTableVie
         deleteBtn.bezelStyle = .inline
         deleteBtn.isBordered = false
         deleteBtn.title = ""
-        if let delImg = NSImage(systemSymbolName: "minus.circle.fill", accessibilityDescription: "Remove") {
+        let removeLabel = String(format: "Enable in %@".localized, appName)
+        deleteBtn.setAccessibilityLabel(removeLabel)
+        deleteBtn.toolTip = removeLabel
+        if let delImg = NSImage(systemSymbolName: "minus.circle.fill", accessibilityDescription: nil) {
             deleteBtn.image = delImg.withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
         }
         deleteBtn.contentTintColor = .systemRed.withAlphaComponent(0.8)
@@ -160,10 +166,21 @@ final class BlacklistWindow: NSWindowController, NSTableViewDelegate, NSTableVie
         let row = tableView.row(for: sender)
         guard row >= 0 && row < excludedApps.count else { return }
         
-        excludedApps.remove(at: row)
-        AppExclusionStore.setExcludedApps(excludedApps)
-        
-        tableView.removeRows(at: IndexSet(integer: row), withAnimation: .slideUp)
+        let hadFocus = window?.firstResponder === sender
+        let removed = AppExclusionStore.canonicalBundleID(excludedApps.remove(at: row))
+        let remaining = AppExclusionStore.excludedApps().filter { AppExclusionStore.canonicalBundleID($0) != removed }
+        AppExclusionStore.setExcludedApps(remaining)
+        if remaining == excludedApps {
+            tableView.removeRows(at: IndexSet(integer: row), withAnimation: .slideUp)
+        } else {
+            loadData()
+        }
+        if hadFocus {
+            let nextCell = excludedApps.isEmpty ? nil : tableView.view(
+                atColumn: 0, row: min(row, excludedApps.count - 1), makeIfNecessary: true
+            )
+            window?.makeFirstResponder(nextCell?.subviews.first { $0 is NSButton } ?? addButton)
+        }
     }
     
     @objc private func addAppClicked() {
@@ -176,23 +193,10 @@ final class BlacklistWindow: NSWindowController, NSTableViewDelegate, NSTableVie
         panel.message = "Please select the application to disable ActionHalo in".localized
         
         panel.beginSheetModal(for: self.window!) { [weak self] response in
-            if response == .OK {
-                guard let self = self else { return }
-                var addedCount = 0
-                for url in panel.urls {
-                    if let bundle = Bundle(url: url), let bundleID = bundle.bundleIdentifier {
-                        if !AppExclusionStore.contains(bundleID, in: self.excludedApps) {
-                            self.excludedApps.append(bundleID)
-                            addedCount += 1
-                        }
-                    }
-                }
-                
-                if addedCount > 0 {
-                    AppExclusionStore.setExcludedApps(self.excludedApps)
-                    self.tableView.reloadData()
-                }
-            }
+            guard response == .OK, let self else { return }
+            let additions = panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier }
+            AppExclusionStore.setExcludedApps(AppExclusionStore.excludedApps() + additions)
+            self.loadData()
         }
     }
     

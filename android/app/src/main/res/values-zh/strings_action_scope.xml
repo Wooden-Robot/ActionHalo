@@ -10,5 +10,6 @@
     <string name="action_scope_no_apps">没有匹配的 App。已保存但本机不可用的 App 仍会保留在列表中。</string>
     <string name="action_scope_select_app">请至少勾选一个 App，或选择“全部 App”。</string>
     <string name="action_scope_invalid">无法保存。最多选择 200 个 App，并确认此动作仍然存在。</string>
+    <string name="action_scope_changed">其他窗口已更改适用范围。请重新打开此设置，查看最新的应用选择。</string>
     <string name="action_scope_blocked">此动作不在当前来源 App 中生效。</string>
 </resources>

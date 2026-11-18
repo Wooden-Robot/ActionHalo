@@ -25,9 +25,15 @@ internal class ActionAppScopeSettings(private val activity: Activity) {
 
     internal fun showDraft(action: HaloAction, draft: Bundle?, onSaved: () -> Unit = {}): AlertDialog {
         val store = ActionStore(activity)
-        val original = store.appScope(action.id)
+        val latest = store.appScope(action.id)
+        val kept = draft?.getStringArrayList("kept")
+        val original = if (kept == null) latest else ActionStore.AppScope(
+            ActionStore.AppScopeMode.entries.find { it.name == draft.getString("originalMode") } ?: latest.mode,
+            kept + draft.getStringArrayList("removed").orEmpty()
+        )
         var mode = ActionStore.AppScopeMode.entries.find { it.name == draft?.getString("mode") } ?: original.mode
-        val selected = (draft?.getStringArrayList("selected") ?: original.packages).toMutableSet()
+        val selected = (if (kept == null) draft?.getStringArrayList("selected") ?: original.packages
+            else kept + draft.getStringArrayList("added").orEmpty()).toMutableSet()
         val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         @Suppress("DEPRECATION")
         val installed = activity.packageManager.queryIntentActivities(query, 0)
@@ -132,12 +138,22 @@ internal class ActionAppScopeSettings(private val activity: Activity) {
                 }
                 val scope = ActionStore.AppScope(mode,
                     if (mode == ActionStore.AppScopeMode.ALL) emptyList() else selected.sorted())
-                try { store.setAppScope(action.id, scope) }
-                catch (_: IllegalArgumentException) {
+                val current = store.appScope(action.id)
+                val merged = current.applyingEdits(original, scope)
+                if (merged == null) {
+                    status.setText(R.string.action_scope_changed)
+                    return@setOnClickListener
+                }
+                try {
+                    if (merged == current) store.requireAction(action.id) else store.setAppScope(action.id, merged)
+                } catch (_: ActionStore.UnknownActionException) {
+                    status.setText(R.string.action_unknown)
+                    return@setOnClickListener
+                } catch (_: IllegalArgumentException) {
                     status.setText(R.string.action_scope_invalid)
                     return@setOnClickListener
                 }
-                if (scope != original) onSaved()
+                if (merged != current) onSaved()
                 Toast.makeText(activity, R.string.app_rules_saved, Toast.LENGTH_SHORT).show()
                 dialog.dismiss()
             }
@@ -146,8 +162,14 @@ internal class ActionAppScopeSettings(private val activity: Activity) {
         dialog.show()
         AppSettingsDrafts.track(activity, dialog, "scope") { Bundle().apply {
             putString("action", action.id)
-            putString("mode", mode.name)
-            putStringArrayList("selected", ArrayList(selected))
+            val initial = original.packages.toSet()
+            if (mode != original.mode || selected != initial) {
+                putString("originalMode", original.mode.name)
+                putString("mode", mode.name)
+                putStringArrayList("kept", ArrayList(initial.intersect(selected)))
+                putStringArrayList("added", ArrayList(selected - initial))
+                putStringArrayList("removed", ArrayList(initial - selected))
+            }
             putString("query", search.text.toString())
             putBoolean("onlySelected", onlySelected.isChecked)
         } }

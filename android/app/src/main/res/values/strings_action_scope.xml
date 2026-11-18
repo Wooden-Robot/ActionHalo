@@ -10,5 +10,6 @@
     <string name="action_scope_no_apps">No matching apps. Saved apps remain listed even if unavailable on this phone.</string>
     <string name="action_scope_select_app">Select at least one app, or choose All apps.</string>
     <string name="action_scope_invalid">Could not save. Select up to 200 apps and make sure the action still exists.</string>
+    <string name="action_scope_changed">The scope changed elsewhere. Reopen this setting to review the latest app choices.</string>
     <string name="action_scope_blocked">This action is unavailable for the source app.</string>
 </resources>

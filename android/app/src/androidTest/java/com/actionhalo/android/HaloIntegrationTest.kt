@@ -6,6 +6,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
+import android.os.Parcel
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.InputDevice
@@ -374,6 +376,29 @@ class HaloIntegrationTest {
                 })
                 assertTrue(activity.window.decorView.width > 0)
             }
+        }
+    }
+
+    @Test fun oversizedDemoDraftSurvivesRecreationWithoutEnteringSavedState() {
+        val text = "Example line of draft text.\n".repeat(1_400)
+        assertTrue(text.length > IncomingText.MAX_LENGTH)
+        fun editor(activity: MainActivity): EditText = descendants(activity.window.decorView).filterIsInstance<EditText>().single {
+            it.contentDescription?.toString() == activity.getString(R.string.sample_hint)
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                editor(activity).setText(text)
+                val state = Bundle()
+                instrumentation.callActivityOnSaveInstanceState(activity, state)
+                assertFalse(state.containsKey("demo_text"))
+                val parcel = Parcel.obtain()
+                try {
+                    parcel.writeBundle(state)
+                    assertTrue("Widget state must not retain a second copy of the long draft", parcel.dataSize() < text.length)
+                } finally { parcel.recycle() }
+            }
+            scenario.recreate()
+            scenario.onActivity { assertEquals(text, editor(it).text.toString()) }
         }
     }
 

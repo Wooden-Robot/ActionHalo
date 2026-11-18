@@ -29,6 +29,18 @@ final class PluginListMenuViewTests: GlobalStateTestCase {
         XCTAssertEqual(listView.numberOfRows(in: NSTableView()), 2)
     }
 
+    @MainActor func testStatusMenuKeepsItsPluginListWhenTheCatalogueChanges() throws {
+        let controller = try makeTestMenuController()
+        let menu = try XCTUnwrap(controller.mainMenu)
+        let list = try XCTUnwrap(menu.items.compactMap(\.submenu)
+            .flatMap(\.items).compactMap { $0.view as? PluginListMenuView }.first)
+        PluginManager.shared.plugins = [makePlugin(name: "New", identifier: "com.test.new", order: 1)]
+        NotificationCenter.default.post(name: PluginManager.pluginsReloadedNotification, object: PluginManager.shared)
+
+        XCTAssertTrue(menu === controller.mainMenu)
+        XCTAssertEqual(list.numberOfRows(in: NSTableView()), 1)
+    }
+
     func testReorderedPluginsMovesRowsUsingTableDropSemantics() throws {
         let first = makePlugin(name: "First", identifier: "com.test.first", order: 1)
         let second = makePlugin(name: "Second", identifier: "com.test.second", order: 2)

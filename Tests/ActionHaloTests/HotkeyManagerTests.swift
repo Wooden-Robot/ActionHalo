@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 import Carbon
 @testable import ActionHalo
 
@@ -101,6 +102,31 @@ final class HotkeyManagerTests: GlobalStateTestCase {
         XCTAssertTrue(HotkeyManager.hasRequiredGlobalHotkeyModifier(UInt32(shiftKey | optionKey)))
         XCTAssertFalse(HotkeyManager.hasRequiredGlobalHotkeyModifier(0))
         XCTAssertFalse(HotkeyManager.hasRequiredGlobalHotkeyModifier(UInt32(shiftKey)))
+    }
+
+    @MainActor
+    func testGlobalHotkeyGoesToTheFocusedRecorderUntilRecordingEnds() {
+        withPreservedManagerState { manager in
+            manager.toggleHotkey = (0x07, UInt32(optionKey | shiftKey))
+            let originalHandler = manager.onToggleHotkeyPressed
+            defer { manager.onToggleHotkeyPressed = originalHandler }
+            var toggles = 0
+            manager.onToggleHotkeyPressed = { toggles += 1 }
+            let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            let recorder = ShortcutRecorderField(frame: .zero)
+            window.contentView?.addSubview(recorder)
+            XCTAssertTrue(window.makeFirstResponder(recorder))
+
+            manager.dispatchHotkey(2, keyWindow: window)
+            XCTAssertEqual(recorder.rawComboString, "Option+Shift+X")
+            XCTAssertEqual(toggles, 0)
+
+            window.makeFirstResponder(nil)
+            manager.dispatchHotkey(2, keyWindow: window)
+            XCTAssertEqual(toggles, 1)
+        }
     }
 
     func testStoredHotkeyValidationRejectsUnsafeLegacyValues() throws {

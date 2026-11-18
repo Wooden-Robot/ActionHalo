@@ -15,6 +15,25 @@ class AppRulesStoreTest {
     private val actionPrefs = context.getSharedPreferences("halo_actions", Context.MODE_PRIVATE)
     private lateinit var oldRules: Map<String, *>
     private lateinit var oldActions: Map<String, *>
+
+    @Test fun existingReadersSeeRulesReplacedOrClearedByAnotherWriter() {
+        val source = "org.example.reader"
+        val reader = AppRulesStore(context)
+        val writer = AppRulesStore(context)
+        val enabled = AppRulesStore.Profile(AppRulesStore.TriggerMode.BUTTON, listOf("copy"))
+        writer.setProfile(source, enabled)
+        val original = reader.configuredProfiles()
+        assertTrue(reader.allowsButton(source, false))
+        writer.updateDisabledPackages(disable = setOf(source))
+        assertFalse(reader.allowsButton(source, true))
+        assertEquals(enabled, original[source])
+        assertEquals(setOf(source), reader.disabledPackages())
+        rulesPrefs.edit().remove(AppRulesStore.PROFILES).apply()
+        assertEquals(AppRulesStore.Profile(), reader.profile(source))
+        assertTrue(reader.packages().isEmpty())
+        rulesPrefs.edit().putInt(AppRulesStore.PROFILES, 7).apply()
+        assertFalse(reader.hasActiveTriggers())
+    }
     @Before fun isolate() {
         oldRules = rulesPrefs.all.toMap()
         oldActions = actionPrefs.all.toMap()

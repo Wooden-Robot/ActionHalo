@@ -56,7 +56,9 @@ internal class TelegramCopyAssistant(
             showActionError(R.string.copy_probe_expired)
         } ?: hide()
     }
-    private val dismissed = mutableSetOf<Int>()
+    private data class SelectionRange(val nodeId: Int, val range: SelectionPolicy.Range?)
+    private data class Dismissal(val hostWindowId: Int, var selection: SelectionRange?)
+    private val dismissed = mutableMapOf<Int, Dismissal>()
     private val consumed = mutableMapOf<Int, Long>()
     private val probeRejections = java.util.EnumSet.noneOf(MenuRejection::class.java)
     private var shownMenuMetadataMissing = false
@@ -95,8 +97,6 @@ internal class TelegramCopyAssistant(
                 if (standardMenusEnabled || (telegramEnabled &&
                         TelegramCopyPolicy.supportsPackage(event.packageName?.toString()))) {
                     observeSelection(event, initial = false)
-                    // A refined selection may reuse the same native toolbar window.
-                    dismissed.clear()
                     schedule()
                 }
             }
@@ -162,9 +162,14 @@ internal class TelegramCopyAssistant(
             val start = if (source.textSelectionStart >= 0) source.textSelectionStart else event.fromIndex
             val end = if (source.textSelectionEnd >= 0) source.textSelectionEnd else event.toIndex
             // Only range metadata is needed here; do not read message or page text.
-            val range = SelectionPolicy.range(maxOf(start, end), start, end) ?: run {
+            val range = SelectionPolicy.range(maxOf(start, end), start, end)
+            val collapsed = !initial && start >= 0 && start == end
+            if (rangeEvent && dismissed.isNotEmpty() && (range != null || collapsed)) {
+                updateDismissals(source.windowId, SelectionRange(source.hashCode(), range))
+            }
+            if (range == null) {
                 // Missing range metadata does not cancel a still-available Copy menu.
-                if (!initial && start >= 0 && start == end) {
+                if (collapsed) {
                     SelectionDiagnostics.trace(Trace.MENU_COLLAPSED)
                     selection = null
                     if (source.windowId == shownHost) hide()
@@ -185,6 +190,17 @@ internal class TelegramCopyAssistant(
         } catch (_: IllegalStateException) { }
         catch (_: SecurityException) { }
         finally { recycle(source) }
+    }
+
+    private fun updateDismissals(hostWindowId: Int, current: SelectionRange) {
+        dismissed.values.removeAll { dismissal ->
+            if (dismissal.hostWindowId != hostWindowId) return@removeAll false
+            val previous = dismissal.selection
+            if (current.range != null && previous != null && current != previous) return@removeAll true
+            // A late first event cannot distinguish a new range from the dismissed one.
+            if (current.range != null || previous?.nodeId == current.nodeId) dismissal.selection = current
+            false
+        }
     }
 
     private fun protectCurrentSelection() {
@@ -286,7 +302,7 @@ internal class TelegramCopyAssistant(
             return null
         }
         try {
-            dismissed.retainAll(windows.map { it.id }.toSet())
+            if (dismissed.isNotEmpty()) dismissed.keys.retainAll(windows.map { it.id }.toSet())
             // Initial discovery requires the foreground app. Once shown, follow the
             // verified host and popup across temporary dialogs taking global focus.
             val retained = view != null && windows.any { it.id == shownHost }
@@ -494,8 +510,7 @@ internal class TelegramCopyAssistant(
                 onActionSelected = { action -> if (radial === this && isShown) copyFromMenu(shownWindow, action) }
                 onDismiss = { if (radial === this) {
                     SelectionDiagnostics.trace(Trace.HALO_USER_CLOSED)
-                    dismissed.add(shownWindow)
-                    hide()
+                    dismissForSelection()
                 } }
             }
             val actionMenu = menu
@@ -567,7 +582,7 @@ internal class TelegramCopyAssistant(
         try {
             if (target == null) return deferAction(action)
             if (action !in appRules.actionsFor(target.packageName, ActionStore(HaloUi.localizedContext(service)).allActions())) {
-                hide()
+                dismissForSelection()
                 TelegramCopyDiagnostics.record(TelegramCopyDiagnostics.Stage.REQUEST_EXPIRED)
                 return
             }
@@ -626,6 +641,12 @@ internal class TelegramCopyAssistant(
             waitingForSource = true
             handler.postDelayed(sourceTimeout, 30_000)
         }
+    }
+
+    private fun dismissForSelection() {
+        val range = selection?.takeIf { it.windowId == shownHost }?.let { SelectionRange(it.nodeId, it.range) }
+        dismissed[shownWindow] = Dismissal(shownHost, range)
+        hide()
     }
 
     private fun hide() {

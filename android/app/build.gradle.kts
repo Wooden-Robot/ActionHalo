@@ -16,8 +16,8 @@ android {
         applicationId = "com.actionhalo.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 57
-        versionName = "0.11.21"
+        versionCode = 58
+        versionName = "0.11.22"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {

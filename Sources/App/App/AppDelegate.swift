@@ -1585,6 +1585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.handleMenuAction(
                     item,
                     text: selectedText,
+                    sourceAppBundleID: appBundleID,
                     targetProcessIdentifier: targetContext.processIdentifier,
                     targetFocusedElement: targetContext.focusedElement
                 )
@@ -1885,6 +1886,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func handleMenuAction(
         _ item: RadialMenuItem,
         text: String,
+        sourceAppBundleID: String?,
         targetProcessIdentifier: pid_t?,
         targetFocusedElement: AXUIElement?
     ) {
@@ -1936,22 +1938,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
             dismissAllMenus()
         case .plugin(let plugin):
-            if plugin.requiresExecutionTrust {
-                dismissAllMenus {
-                    PluginManager.shared.executePlugin(
-                        plugin,
-                        with: text,
-                        targetProcessIdentifier: targetProcessIdentifier,
-                        targetFocusedElement: targetFocusedElement
+            func executeCurrentPlugin() {
+                let manager = PluginManager.shared
+                guard let current = manager.plugins.first(where: { $0.id == plugin.id }),
+                      current.isEnabled, !AppExclusionStore.isExcluded(sourceAppBundleID),
+                      manager.isPluginEnabled(current.id, forAppBundleID: sourceAppBundleID),
+                      current.directoryURL == plugin.directoryURL,
+                      current.config == plugin.config, current.action == plugin.action else {
+                    self.statusBarController.showTemporaryStatusMessage(
+                        "This action is no longer available. Reopen the menu to see current actions.".localized,
+                        symbolName: "arrow.clockwise"
                     )
+                    return
                 }
-            } else {
-                PluginManager.shared.executePlugin(
-                    plugin,
+                manager.executePlugin(
+                    current,
                     with: text,
                     targetProcessIdentifier: targetProcessIdentifier,
                     targetFocusedElement: targetFocusedElement
                 )
+            }
+            if plugin.requiresExecutionTrust {
+                dismissAllMenus(completion: executeCurrentPlugin)
+            } else {
+                executeCurrentPlugin()
                 dismissAllMenus()
             }
         default:

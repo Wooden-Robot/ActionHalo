@@ -105,9 +105,14 @@ class FocusedClipboardOverlayTest {
         writeSecure("accessibility_enabled", "1")
         await("The real service must bind") { connectedService() != null }
         service = checkNotNull(connectedService())
-        seedStartedUptime = SystemClock.uptimeMillis()
-        seedStartedWall = System.currentTimeMillis()
         shell("am start -W -S -n $testPackage/${ClipboardOverlayHostActivity::class.java.name}")
+        await("Different-UID host must be ready to copy") {
+            focusedSeedHostWindowId(ClipboardOverlayHostActivity.READY) { button ->
+                seedStartedUptime = SystemClock.uptimeMillis()
+                seedStartedWall = System.currentTimeMillis()
+                assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            } != null
+        }
         await("Different-UID host must gain focus and seed the fixed clip") {
             seedHostWindowId = focusedSeedHostWindowId() ?: -1
             seedHostWindowId >= 0
@@ -317,6 +322,9 @@ class FocusedClipboardOverlayTest {
             menu.onActionSelected!!.invoke(copy)
         }
         await("A disabled Copy action must close without clicking the source") { ordinaryHaloWindowId() == null }
+        val host = "$testPackage/${SelectionFixtureActivity::class.java.name}"
+        shell("am start -W --activity-single-top -n $host --ez repeat_selection_event true")
+        assertNoMenuHaloForSettlement()
         assertEquals(TelegramCopyDiagnostics.Stage.REQUEST_EXPIRED, TelegramCopyDiagnostics.stage)
         assertFalse(actionWindowExists())
         assertSeedClipboardUnchanged()
@@ -1837,6 +1845,64 @@ class FocusedClipboardOverlayTest {
         assertSeedClipboardUnchanged()
     }
 
+    @Test fun dismissedCompatibilityHaloStaysClosedForTheSameSelection() {
+        setMenuModes(standard = true, telegram = false)
+        longPressStandardSelection()
+        val toolbar = checkNotNull(standardToolbarWindowId())
+        val close = HaloUi.localizedContext(context).getString(R.string.radial_close_menu)
+        assertTrue(clickHaloAction(checkNotNull(ordinaryHaloWindowId()), close))
+        await("Closing the compatibility halo must remove it") { ordinaryHaloWindowId() == null }
+
+        val repeated = AtomicBoolean()
+        automation.setOnAccessibilityEventListener { event ->
+            if (event.packageName?.toString() == testPackage && event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
+                repeated.set(true)
+            }
+        }
+        try {
+            val host = "$testPackage/${SelectionFixtureActivity::class.java.name}"
+            shell("am start -W --activity-single-top -n $host --ez repeat_selection_event true")
+            await("The fixture must publish the unchanged selection") { repeated.get() }
+            assertEquals(toolbar, standardToolbarWindowId())
+            assertNoMenuHaloForSettlement()
+        } finally { automation.setOnAccessibilityEventListener(null) }
+
+        adjustFixtureSelection(0, 18)
+        await("An actual range change may reopen the compatibility halo") { ordinaryHaloWindowId() != null }
+        assertSeedClipboardUnchanged()
+    }
+
+    @Test fun nativeHaloRejectsAnEditedActionAndLetsTheUserChooseItAgain() {
+        val store = ActionStore(HaloUi.localizedContext(context))
+        val original = store.addCustom("Original lookup fixture", "https://example.com/old?q={text}")
+        AppRulesStore(context).setProfile(testPackage, AppRulesStore.Profile(actions = listOf(original.id, "copy")))
+        assertTrue(context.getSharedPreferences("actionhalo_settings", Context.MODE_PRIVATE).edit()
+            .putBoolean("auto_popup_enabled", true).putBoolean("accessibility_consent", true).commit())
+        val launches = CopyOnWriteArrayList<Intent>()
+        val monitor = object : android.app.Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): android.app.Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_VIEW) return null
+                launches.add(Intent(intent))
+                return android.app.Instrumentation.ActivityResult(android.app.Activity.RESULT_CANCELED, null)
+            }
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            val selected = longPressStandardSelection()
+            val halo = checkNotNull(ordinaryHaloWindowId())
+            val updated = store.editAction(original.id, "Updated lookup fixture", "https://example.com/new?q={text}")
+            assertTrue(clickHaloAction(halo, original.title))
+            await("The existing native halo must show the current action without opening its old URL") {
+                haloButtonBounds(halo, updated.title) != null
+            }
+            assertTrue(launches.isEmpty())
+            assertTrue(clickHaloAction(halo, updated.title))
+            await("The new choice must execute exactly once") { launches.size == 1 && ordinaryHaloWindowId() == null }
+            assertEquals("/new", launches.single().data?.path)
+            assertEquals(selected, launches.single().data?.getQueryParameter("q"))
+        } finally { instrumentation.removeMonitor(monitor) }
+    }
+
     @Test fun productionOverlayWaitsForTemporaryFocusLossThenExecutesOnce() {
         val fixture = productionFixture()
         val blocker = showBlocked(fixture)
@@ -2545,7 +2611,8 @@ class FocusedClipboardOverlayTest {
 
     private fun hostFocusedAndSeeded(): Boolean = focusedSeedHostWindowId() != null
 
-    private fun focusedSeedHostWindowId(): Int? {
+    private fun focusedSeedHostWindowId(marker: String = ClipboardOverlayHostActivity.SEEDED,
+        onFound: (AccessibilityNodeInfo) -> Unit = {}): Int? {
         val local = localWindowIds()
         val windows = automation.windows
         try {
@@ -2554,8 +2621,10 @@ class FocusedClipboardOverlayTest {
                 val root = window.root ?: continue
                 try {
                     if (root.packageName?.toString() != testPackage) continue
-                    val markers = root.findAccessibilityNodeInfosByText(ClipboardOverlayHostActivity.SEEDED)
-                    try { if (markers.isNotEmpty()) return window.id } finally { markers.forEach(::recycle) }
+                    val markers = root.findAccessibilityNodeInfosByText(marker)
+                    try {
+                        markers.firstOrNull()?.let { onFound(it); return window.id }
+                    } finally { markers.forEach(::recycle) }
                 } finally { recycle(root) }
             }
             return null

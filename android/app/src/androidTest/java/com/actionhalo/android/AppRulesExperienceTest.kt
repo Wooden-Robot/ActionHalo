@@ -3,13 +3,18 @@ package com.actionhalo.android
 import android.app.AlertDialog
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Bundle
+import android.os.Parcel
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.RadioButton
 import android.widget.Spinner
 import android.widget.Switch
+import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -67,6 +72,35 @@ class AppRulesExperienceTest {
         assertEquals(R.string.app_rules_effective_paused, AppRulePresentation(context).describe(second).trigger)
     }
 
+    @Test fun triggerSettingsKeepPauseStatusInSyncWithControlsAndExternalChanges() {
+        val rules = AppRulesStore(context)
+        ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.TRIGGERS)).use { scenario ->
+            fun countLabels(text: String): Int {
+                var count = 0
+                scenario.onActivity { activity ->
+                    count = descendants(activity.window.decorView).filterIsInstance<TextView>()
+                        .count { it.text.toString() == text }
+                }
+                return count
+            }
+            scenario.onActivity { activity ->
+                descendants(activity.window.decorView).filterIsInstance<Button>()
+                    .single { it.text.toString() == activity.getString(R.string.pause_ten_minutes) }.performClick()
+            }
+            assertEquals(2, countLabels(context.getString(R.string.pause_remaining, 10)))
+            rules.resume()
+            instrumentation.waitForIdleSync()
+            assertEquals(1, countLabels(context.getString(R.string.pause_ready)))
+            assertEquals(0, countLabels(context.getString(R.string.pause_remaining, 10)))
+
+            rules.pauseFor(60_500)
+            val oneMinute = context.getString(R.string.pause_remaining, 1)
+            val deadline = SystemClock.uptimeMillis() + 3_000
+            while (countLabels(oneMinute) != 2 && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(30)
+            assertEquals(2, countLabels(oneMinute))
+        }
+    }
+
     @Test fun disabledAppsDraftAndFilterSurviveRecreationWithoutSavingUntilConfirmed() {
         val rules = AppRulesStore(context)
         rules.setProfile(first, AppRulesStore.Profile(AppRulesStore.TriggerMode.OFF))
@@ -89,6 +123,29 @@ class AppRulesExperienceTest {
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
             }
             assertEquals(setOf(first, second), rules.disabledPackages())
+        }
+    }
+
+    @Test fun aLongAppFilterSurvivesRotationWithoutFillingTheSavedState() {
+        var acceptedQuery = ""
+        ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.HOME)).use { scenario ->
+            scenario.onActivity { activity ->
+                val field = edit(DisabledAppsSettings(activity).show(), "disabled_apps_search")
+                field.setText("example.".repeat(10_000))
+                acceptedQuery = field.text.toString()
+                val state = Bundle()
+                instrumentation.callActivityOnSaveInstanceState(activity, state)
+                val parcel = Parcel.obtain()
+                try {
+                    parcel.writeBundle(state)
+                    assertTrue("The settings draft used ${parcel.dataSize()} bytes of saved state",
+                        parcel.dataSize() < 64 * 1024)
+                } finally { parcel.recycle() }
+            }
+            scenario.recreate()
+            scenario.onActivity { activity ->
+                assertEquals(acceptedQuery, edit(AppSettingsDrafts.dialogs(activity).last(), "disabled_apps_search").text.toString())
+            }
         }
     }
 
@@ -133,6 +190,7 @@ class AppRulesExperienceTest {
                 descendants(hub.window!!.decorView).single { it.tag == first }.performClick()
                 val profile = AppSettingsDrafts.dialogs(activity).last()
                 descendants(profile.window!!.decorView).filterIsInstance<Spinner>().single().setSelection(AppRulesStore.TriggerMode.OFF.ordinal)
+                rules.setProfile(first, AppRulesStore.Profile(AppRulesStore.TriggerMode.BUTTON, listOf("google")))
             }
             scenario.recreate()
             scenario.onActivity { activity ->
@@ -140,11 +198,51 @@ class AppRulesExperienceTest {
                 assertEquals(AppRulesStore.TriggerMode.OFF.ordinal,
                     descendants(profile.window!!.decorView).filterIsInstance<Spinner>().single().selectedItemPosition)
                 assertEquals(AppRulesStore.TriggerMode.BUTTON, rules.triggerMode(first))
+                rules.setProfile(first, AppRulesStore.Profile(AppRulesStore.TriggerMode.BUTTON, listOf("translate", "copy")))
                 profile.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
             }
             instrumentation.waitForIdleSync()
             assertEquals(AppRulesStore.TriggerMode.OFF, rules.triggerMode(first))
-            assertEquals(listOf("copy"), rules.profile(first).actions)
+            assertEquals(listOf("translate", "copy"), rules.profile(first).actions)
+        }
+    }
+
+    @Test fun returningToTheRuleListShowsOnlyTheRemainingConfiguredAppsInItsFilter() {
+        val rules = AppRulesStore(context)
+        rules.setProfile(first, AppRulesStore.Profile(AppRulesStore.TriggerMode.BUTTON))
+        ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.HOME)).use { scenario ->
+            lateinit var hub: AlertDialog
+            scenario.onActivity { activity ->
+                hub = AppRulesSettings(activity).showProfiles()
+                edit(hub, "app_rules_search").setText("com.example.")
+            }
+            instrumentation.settleInput()
+            scenario.onActivity {
+                descendants(hub.window!!.decorView).single { it.tag == first }.performClick()
+            }
+            instrumentation.settleInput()
+            scenario.onActivity { activity ->
+                val editor = AppSettingsDrafts.dialogs(activity).last()
+                rules.setProfile(second, AppRulesStore.Profile(AppRulesStore.TriggerMode.OFF))
+                descendants(editor.window!!.decorView).filterIsInstance<Spinner>().single()
+                    .setSelection(AppRulesStore.TriggerMode.DEFAULT.ordinal)
+                editor.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+                assertFalse("The saved profile must have been removed", first in rules.packages())
+            }
+            val deadline = SystemClock.uptimeMillis() + 3_000
+            var focused = false
+            do {
+                instrumentation.settleInput()
+                scenario.onActivity { focused = hub.window!!.decorView.hasWindowFocus() }
+            } while (!focused && SystemClock.uptimeMillis() < deadline)
+            assertTrue("The rule list must regain input focus", focused)
+            scenario.onActivity {
+                assertTrue("Closing a profile must return to its filtered list", hub.isShowing)
+                assertEquals("com.example.", edit(hub, "app_rules_search").text.toString())
+                val rows = descendants(hub.window!!.decorView)
+                assertFalse("An absent app with its last rule removed must leave the results", rows.any { it.tag == first })
+                assertTrue("An app configured while the editor was open must appear", rows.any { it.tag == second })
+            }
         }
     }
 

@@ -31,7 +31,7 @@ object ActionUrls {
 
     fun build(template: String, text: String): String? {
         if (!validateTemplate(template)) return null
-        return parseWebUrl(template.replace(PLACEHOLDER, encodeTextComponent(text)))?.toASCIIString()
+        return parseWebUrl(template.replace(PLACEHOLDER, encodeTextComponent(text)))?.toAndroidWebUrl()
     }
 
     internal fun encodeTextComponent(text: String): String = URLEncoder.encode(text, "UTF-8")
@@ -49,8 +49,11 @@ object ActionUrls {
         if (!explicitHttp && !uri.host.contains('.') && uri.host != "localhost" &&
             !uri.host.startsWith('[')
         ) return null
-        return uri.toASCIIString()
+        return uri.toAndroidWebUrl()
     }
+
+    // Android intent filters match scheme case-sensitively.
+    private fun URI.toAndroidWebUrl(): String = scheme.lowercase() + toASCIIString().substring(scheme.length)
 
     private fun parseWebUrl(value: String): URI? {
         if (value.any { it.isWhitespace() || it.isISOControl() }) return null

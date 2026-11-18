@@ -447,6 +447,22 @@ class ActionExperienceTest {
         }
     }
 
+    @Test fun undoOfBulkDisablePreservesAnActionAddedInAnotherWindow() {
+        val store = ActionStore(context)
+        ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.ACTIONS)).use { scenario ->
+            scenario.onActivity { activity ->
+                val root = activity.window.decorView
+                button(root, R.string.settings_more_actions).performClick()
+                button(root, R.string.actions_disable_all).performClick()
+                val newAction = store.addCustom("Another window", "https://example.com/?q={text}")
+                button(root, R.string.undo_change).performClick()
+                assertTrue("Undo must preserve the newer action", store.allActions().any { it.id == newAction.id })
+                assertFalse(store.isEnabled("copy"))
+                assertTrue(descendants(root).filterIsInstance<Switch>().any { it.text == newAction.title })
+            }
+        }
+    }
+
     @Test @SdkSuppress(minSdkVersion = 29)
     fun deletingACustomActionOffersUndoThatRestoresItsIdOrderAndEnabledState() {
         val store = ActionStore(context)
@@ -705,6 +721,34 @@ class ActionExperienceTest {
                 assertEquals("web", destinations.route(created.id))
                 assertEquals(beforeIds.size + 1, store.allActions().size)
                 assertEquals(ActionDestinations.MAX_ROUTES, destinations.snapshot().length())
+            }
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    fun choosingADestinationAfterTheActionWasDeletedKeepsItsRecoverableRoute() {
+        val store = ActionStore(context)
+        val removed = store.addCustom("Temporary destination", "https://example.com/?q={text}")
+        val destinations = ActionDestinations(context)
+        destinations.setRoute(removed.id, "web")
+        destinations.setRoute("google", "web")
+        ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.ACTIONS)).use { scenario ->
+            openActionMenu(scenario, removed)
+            clickMenuText(context.getString(R.string.destination_menu))
+            assertTrue(store.deleteCustom(removed.id))
+            val before = preferences(ActionDestinations.PREFERENCES).all
+            instrumentation.runOnMainSync {
+                val views = descendants(WindowInspector.getGlobalWindowViews().single { root ->
+                    descendants(root).any { it.tag == "destination_save_error" }
+                })
+                val list = views.filterIsInstance<ListView>().single()
+                val error = views.filterIsInstance<TextView>().single { it.tag == "destination_save_error" }
+                for (index in listOf(0, 1)) {
+                    assertTrue(list.performItemClick(list.getChildAt(index), index, list.adapter.getItemId(index)))
+                    assertEquals(before, preferences(ActionDestinations.PREFERENCES).all)
+                    assertTrue(error.isShown)
+                    assertEquals(context.getString(R.string.action_unknown), error.text.toString())
+                }
             }
         }
     }

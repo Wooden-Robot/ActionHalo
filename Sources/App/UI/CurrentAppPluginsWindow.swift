@@ -7,6 +7,7 @@ final class CurrentAppPluginsWindow: NSWindowController, NSTableViewDelegate, NS
     private let appName: String
     private let bundleID: String
     private var orderedPlugins: [Plugin] = []
+    private var disabledPluginIDs = Set<String>()
     private var filteredPlugins: [Plugin] = []
     private let rowHeight: CGFloat = 34
 
@@ -94,6 +95,7 @@ final class CurrentAppPluginsWindow: NSWindowController, NSTableViewDelegate, NS
 
     private func loadData() {
         orderedPlugins = PluginManager.shared.orderedPluginsForDisplay()
+        disabledPluginIDs = PluginManager.shared.disabledPluginSet(forAppBundleID: bundleID)
         applyFilter()
     }
 
@@ -124,13 +126,21 @@ final class CurrentAppPluginsWindow: NSWindowController, NSTableViewDelegate, NS
         super.showWindow(sender)
     }
 
-    func refreshIfVisible() {
-        guard window?.isVisible == true else { return }
-        loadData()
-    }
-
     @objc private func handlePluginsReloaded() {
-        refreshIfVisible()
+        guard let window, window.isVisible else { return }
+        let focusedID = (window.firstResponder as? NSButton).flatMap { button -> String? in
+            let row = tableView.row(for: button)
+            return filteredPlugins.indices.contains(row) ? filteredPlugins[row].id : nil
+        }
+        loadData()
+        guard let focusedID else { return }
+        if let row = filteredPlugins.firstIndex(where: { $0.id == focusedID }),
+           let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: true),
+           let checkbox = cell.subviews.compactMap({ $0 as? NSButton }).first, checkbox.isEnabled {
+            window.makeFirstResponder(checkbox)
+        } else {
+            window.makeFirstResponder(searchField)
+        }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
@@ -154,7 +164,7 @@ final class CurrentAppPluginsWindow: NSWindowController, NSTableViewDelegate, NS
         let cell = NSView(frame: NSRect(x: 0, y: 0, width: 398, height: rowHeight))
 
         let globallyEnabled = plugin.isEnabled
-        let enabledInApp = PluginManager.shared.isPluginEnabled(plugin.id, forAppBundleID: bundleID)
+        let enabledInApp = !disabledPluginIDs.contains(plugin.id)
 
         let enabledButton = NSButton(checkboxWithTitle: "", target: self, action: #selector(enabledButtonClicked(_:)))
         enabledButton.frame = NSRect(x: 10, y: 7, width: 20, height: 18)
@@ -212,7 +222,6 @@ final class CurrentAppPluginsWindow: NSWindowController, NSTableViewDelegate, NS
 
         let enabledInApp = PluginManager.shared.isPluginEnabled(plugin.id, forAppBundleID: bundleID)
         PluginManager.shared.setPluginEnabled(plugin.id, enabled: !enabledInApp, forAppBundleID: bundleID)
-        loadData()
     }
 
     func controlTextDidChange(_ obj: Notification) {

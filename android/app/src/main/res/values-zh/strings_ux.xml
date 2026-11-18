@@ -14,7 +14,7 @@
     <string name="home_reconnect">服务已断开 · 查看恢复步骤</string>
     <string name="home_reconnect_body">无障碍权限仍开启，但服务连接已断开。请在应用设置中允许后台运行；如果仍未恢复，可在无障碍设置中重新开关 ActionHalo 服务。期间可使用「使用已复制文字」。</string>
     <string name="undo_change">已修改 · 撤销</string>
-    <string name="actions_disable_all">全部停用</string>
+    <string name="actions_disable_all">停用全部全局动作</string>
     <string name="actions_reset_all">恢复默认动作</string>
     <string name="actions_reset_confirm">恢复内置动作并移除自定义动作？操作后可立即撤销。</string>
     <string name="app_rules_active">已启用按应用选文规则</string>

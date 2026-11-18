@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## v0.3.48
+
+- 圆环会在执行前核对插件和来源应用的最新设置。打开圆环后停用或更改插件，选中旧动作时会提示重新选择。
+- 编辑中的插件如被其他窗口修改或在 Finder 中移走，保存时会保留草稿。旧窗口发出的删除操作也会核对当前插件。
+- 修复筛选后恢复错行的问题。用键盘连续管理应用规则时，焦点会移到下一项。应用标识大小写不同的规则会合并显示，打开菜单时也减少了重复读取。
+- 录制快捷键时，按键会交给录制框。新组合注册失败时保留原快捷键。打开链接支持混合大小写的 HTTP(S) 和带首尾空格的选文。
+
+- The radial menu checks the current plugin and source-app settings before running an action. If the action changed after the menu opened, it asks you to select again.
+- The plugin editor keeps your draft if another window edits the plugin or Finder moves it. Deleting from an older window also checks the current plugin.
+- Restoring a filtered rule now targets the displayed row. Keyboard focus moves to the next control, and app rules with differently capitalized bundle identifiers appear together. Opening menus reads those rules fewer times.
+- Shortcut recorders receive keystrokes directly and keep the previous shortcut when registration fails. Open Link accepts mixed-case HTTP(S) and surrounding whitespace.
+
 ## v0.3.47
 
 - 修复普通模式与 GTA 模式中圆环下半部序号倒置的问题，保留沿圆环排列的样式。

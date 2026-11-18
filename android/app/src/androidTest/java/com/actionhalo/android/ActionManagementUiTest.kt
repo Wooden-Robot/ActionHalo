@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Rect
+import android.os.Bundle
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -17,6 +18,7 @@ import android.widget.EditText
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.Switch
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -25,6 +27,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -147,6 +150,58 @@ class ActionManagementUiTest {
         }
     }
 
+    @Test fun oversizedEditorDraftStaysAvailableAfterRecreationWithoutBeingParcelled() {
+        val action = ActionStore(context).allActions().single { it.id == "google" }
+        val title = "Long title ".repeat(550)
+        val template = "https://example.com/?prefix=${"a".repeat(IncomingText.MAX_LENGTH)}&q={text}"
+        ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.ACTIONS)).use { scenario ->
+            openManagement(scenario, action.title)
+            clickMenuText(context.getString(R.string.edit_action))
+            scenario.onActivity { activity ->
+                val (name, url) = editorFields()
+                name.setText(title)
+                url.setText(template)
+                assertEquals(title.length, name.length())
+                assertEquals("Pasting the URL must keep its selection placeholder", template.length, url.length())
+                val state = Bundle()
+                instrumentation.callActivityOnSaveInstanceState(activity, state)
+                assertFalse(state.containsKey("action_editor"))
+            }
+            scenario.recreate()
+            instrumentation.runOnMainSync {
+                val (name, url) = editorFields()
+                assertEquals(title, name.text.toString())
+                assertEquals(template, url.text.toString())
+            }
+        }
+    }
+
+    @Test fun removingTheSourceOfAnOpenEditorKeepsTheDraftAndCreatesNoAction() {
+        val store = ActionStore(context)
+        for (command in listOf(R.string.action_duplicate, R.string.edit_action)) {
+            val source = store.addCustom("Original scoped action", "https://example.com/?q={text}")
+            store.setAppScope(source.id, ActionStore.AppScope(ActionStore.AppScopeMode.ONLY, listOf("com.example.reader")))
+            ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.ACTIONS)).use { scenario ->
+                openManagement(scenario, source.title)
+                clickMenuText(context.getString(command))
+                instrumentation.runOnMainSync { editorFields().first.setText("My unsaved draft") }
+                assertTrue(store.deleteCustom(source.id))
+                repeat(2) { attempt ->
+                    if (attempt > 0) scenario.recreate()
+                    instrumentation.runOnMainSync {
+                        assertEquals("My unsaved draft", editorFields().first.text.toString())
+                        assertTrue(saveButton().performClick())
+                        assertFalse("The missing source must not become an unrestricted new action",
+                            store.allActions().any { it.title == "My unsaved draft" })
+                        assertTrue(dialogViews().filterIsInstance<android.widget.TextView>().any {
+                            it.tag == "action_editor_save_error" && it.isShown && it.text == context.getString(R.string.action_unknown)
+                        })
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun duplicateActionAndLinkTestKeepTheOriginalAndRequireAnExplicitOpen() {
         val store = ActionStore(context)
         val original = store.addCustom("Fixture dictionary", "https://example.com/lookup?q={text}", "book")
@@ -216,6 +271,48 @@ class ActionManagementUiTest {
                 assertTrue(dialogViews().filterIsInstance<Button>().single {
                     it.id == android.R.id.button2 && it.isShown
                 }.performClick())
+            }
+        }
+    }
+
+    @Test fun cancellingAnEditorAndResumingSettingsKeepTheExistingActionRows() {
+        val action = ActionStore(context).allActions().single { it.id == "google" }
+        ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.ACTIONS)).use { scenario ->
+            lateinit var row: View
+            scenario.onActivity { activity -> row = descendants(activity.window.decorView).single { it.tag == action.id } }
+            openManagement(scenario, action.title)
+            clickMenuText(context.getString(R.string.edit_action))
+            instrumentation.runOnMainSync {
+                assertTrue(dialogViews().filterIsInstance<Button>().single {
+                    it.id == android.R.id.button2 && it.isShown
+                }.performClick())
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                assertSame(row, descendants(activity.window.decorView).single { it.tag == action.id })
+            }
+            scenario.moveToState(Lifecycle.State.CREATED)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            scenario.onActivity { activity ->
+                assertSame(row, descendants(activity.window.decorView).single { it.tag == action.id })
+            }
+        }
+    }
+
+    @Test fun returningFromAnEditorRefreshesAnActionChangedElsewhere() {
+        val store = ActionStore(context)
+        val action = store.allActions().single { it.id == "google" }
+        ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.ACTIONS)).use { scenario ->
+            openManagement(scenario, action.title)
+            clickMenuText(context.getString(R.string.edit_action))
+            store.editAction(action.id, "Updated in another window", requireNotNull(action.template))
+            instrumentation.runOnMainSync {
+                dialogViews().filterIsInstance<Button>().single { it.id == android.R.id.button2 && it.isShown }.performClick()
+            }
+            awaitSettingsWindow(scenario)
+            scenario.onActivity { activity ->
+                val row = descendants(activity.window.decorView).single { it.tag == action.id }
+                assertEquals("Updated in another window", descendants(row).filterIsInstance<Switch>().single().text.toString())
             }
         }
     }
@@ -294,7 +391,7 @@ class ActionManagementUiTest {
         val beforeDrag = preferences.all.toMap()
 
         ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.ACTIONS)).use { scenario ->
-            awaitDragWindow(scenario)
+            awaitSettingsWindow(scenario)
             lateinit var scroll: ScrollView
             lateinit var list: View
             lateinit var sourceBounds: Rect
@@ -370,7 +467,7 @@ class ActionManagementUiTest {
 
     private fun dragAction(scenario: ActivityScenario<MainActivity>, sourceTitle: String, targetTitle: String,
         fromToggle: Boolean, cancel: Boolean, checkPreview: () -> Unit) {
-        awaitDragWindow(scenario)
+        awaitSettingsWindow(scenario)
         lateinit var sourceBounds: Rect
         lateinit var targetBounds: Rect
         lateinit var sourceId: String
@@ -427,7 +524,7 @@ class ActionManagementUiTest {
         }
     }
 
-    private fun awaitDragWindow(scenario: ActivityScenario<MainActivity>) {
+    private fun awaitSettingsWindow(scenario: ActivityScenario<MainActivity>) {
         val deadline = SystemClock.uptimeMillis() + 3_000
         do {
             instrumentation.settleInput()
@@ -435,7 +532,7 @@ class ActionManagementUiTest {
             scenario.onActivity { ready = it.hasWindowFocus() && it.window.decorView.isLaidOut }
             if (ready) return
         } while (SystemClock.uptimeMillis() < deadline)
-        fail("The settings window must have input focus before a physical drag")
+        fail("The settings window must be laid out and have input focus")
     }
 
     private fun View.visibleScreenBounds() = Rect().also { rect ->

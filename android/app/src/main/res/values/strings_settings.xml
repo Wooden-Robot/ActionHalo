@@ -12,6 +12,7 @@
     <string name="halo_dim_current">Background dimming: %1$d%%</string>
     <string name="halo_haptics">Haptic feedback when switching actions</string>
     <string name="halo_reset">Reset appearance</string>
+    <string name="halo_undo_kept_changes">Your newer appearance settings were kept.</string>
     <string name="update_installed">Installed version %1$s</string>
     <string name="update_description">Android updates are checked automatically the first time you open the app each day. You can also check manually. Choose when to download and install an update.</string>
     <string name="update_check">Check for updates</string>

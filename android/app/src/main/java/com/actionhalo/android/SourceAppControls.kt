@@ -33,7 +33,7 @@ internal object SourceAppControls {
                 close()
             }
             choice(R.string.source_disable_app, "source_disable_app") {
-                rules.setDisabledPackages(rules.disabledPackages() + pkg)
+                rules.updateDisabledPackages(disable = setOf(pkg))
                 close()
             }
             choice(R.string.source_back, "source_back") { menu.hideInlinePanel() }

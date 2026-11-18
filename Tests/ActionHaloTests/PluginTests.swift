@@ -764,6 +764,9 @@ final class PluginTests: XCTestCase {
 
         XCTAssertTrue(openURL.shouldShow(text: "https://openai.com/docs", appBundleID: nil))
         XCTAssertTrue(openURL.shouldShow(text: "www.example.com", appBundleID: nil))
+        XCTAssertTrue(openURL.shouldShow(text: "  HtTpS://example.org/Case?key=A%20B#Top\n", appBundleID: nil))
+        XCTAssertTrue(openURL.shouldShow(text: "WWW.Example.org/path", appBundleID: nil))
+        XCTAssertFalse(openURL.shouldShow(text: "https://example.org/a and more text", appBundleID: nil))
         XCTAssertFalse(openURL.shouldShow(text: "plain text", appBundleID: nil))
 
         XCTAssertTrue(revealPath.shouldShow(text: "  ~/Documents/file.txt  ", appBundleID: nil))

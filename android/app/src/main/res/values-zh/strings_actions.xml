@@ -9,6 +9,7 @@
     <string name="action_baidu">百度</string>
     <string name="action_unknown">此动作已不存在。</string>
     <string name="actions_changed">动作已更新，请重新选择。</string>
+    <string name="action_undo_changed">动作设置已有新的更改，已保留最新设置。</string>
     <string name="action_title_required">请输入动作名称。</string>
     <string name="action_invalid_template">请使用 HTTP 或 HTTPS 链接，并在路径或查询中包含 {text}，例如 https://www.google.com/search?q={text}。</string>
     <string name="action_invalid_url">请选择 HTTP 或 HTTPS 链接，或 example.com 这样的域名。</string>
