@@ -25,6 +25,8 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.min
 import kotlin.math.sin
@@ -51,6 +53,7 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
 
     var selectedText: String = ""
         set(value) {
+            if (field != value) clearActionFeedback()
             field = value
             updateActionAvailability()
             updatePresentation()
@@ -67,10 +70,13 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
     var onActionSelected: ((HaloAction) -> Unit)? = null
     var onDismiss: (() -> Unit)? = null
     internal var onSourceAppOptions: (() -> Unit)? = null
-        set(value) { field = value; sourceOptions.visibility = if (value == null) GONE else VISIBLE; requestLayout() }
+        set(value) { field = value; sourceOptions.visibility = if (value == null) GONE else wheelVisibility; requestLayout() }
     private var inlinePanel: View? = null
-    private val clearFeedback = Runnable { showOperationStatus(null) }
+    private var wheelPositionBeforePanel: Pair<Float, Float>? = null
+    private val wheelVisibility get() = if (inlinePanel == null) VISIBLE else INVISIBLE
     internal var onInteractionStarted: (() -> Unit)? = null
+    internal var startedOnVisibleAction = false
+        private set
     /** A service window can resize during DOWN, before Android updates child screen coordinates. */
     internal var screenOriginForAnchor: (() -> Pair<Float, Float>)? = null
 
@@ -94,15 +100,17 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
     private var geometry: RadialGeometry? = null
     private var highlightedIndex = -1
     private var trackingGesture = false
-    private var actionCommitted = false
+    private var committedIndex = -1
+    private val actionCommitted get() = committedIndex >= 0
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var pagingGesture = false
     private var pressedPageButton: Button? = null
     private var touchSurfaceBound = false
     private var touchAnchorSet = false
-    private var constrainedAnchorPress = false
-    private var anchorPressX = 0f
-    private var anchorPressY = 0f
+    private var pressedTarget: RadialGeometry.Target? = null
+    private var pressX = 0f
+    private var pressY = 0f
+    private var dragging = false
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var compactLayout = false
     private var interactionStarted = false
@@ -111,14 +119,13 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
     private val pagerBounds = RectF()
     private var previewWidth = dp(105f)
     private var flashIndex = -1
-    private var actionError: String? = null
+    private var actionFeedback: String? = null
     private var operationStatus: String? = null
-    private val clearActionError = Runnable { actionError = null; updateCenterLabel() }
+    private val expireFeedback = Runnable { actionFeedback = null; updateCenterLabel() }
     private val clearFlash = Runnable { flashIndex = -1; invalidate() }
     private val centerButton = createButton().apply {
         setTextColor(TEXT_PRIMARY)
-        setOnClickListener { onDismiss?.invoke() }
-        setOnFocusChangeListener { _, _ -> updatePresentation() }
+        setOnClickListener { if (inlinePanel == null) onDismiss?.invoke() }
     }
     private val previousPage = createButton().apply {
         text = "‹"
@@ -171,10 +178,11 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
     }
 
     fun setActions(actions: List<HaloAction>) {
+        clearActionFeedback()
         allActions = actions.toList()
         actionsPerPage = effectivePageSize(width, height)
         page = 0
-        actionCommitted = false
+        committedIndex = -1
         showPage()
     }
 
@@ -202,9 +210,10 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
         showPage()
     }
 
-    private fun startInteractionIfNeeded() {
+    private fun startInteractionIfNeeded(onAction: Boolean = false) {
         if (interactionStarted) return
         interactionStarted = true
+        startedOnVisibleAction = onAction
         onInteractionStarted?.invoke()
     }
 
@@ -218,13 +227,15 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
         slotLabels = actions.indices.map { String.format(Locale.ROOT, "%02d", page * actionsPerPage + it + 1) }
         actions.forEachIndexed { index, action ->
             val button = createButton(context.getDrawable(ActionIcons.resource(action))?.mutate()).apply {
-                if (inlinePanel != null) importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                if (inlinePanel != null) {
+                    visibility = INVISIBLE
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                }
                 contentDescription = action.title
                 tooltipText = action.title
                 setOnClickListener {
                     if (actionButtons.getOrNull(index) === this) activateAction(index)
                 }
-                setOnFocusChangeListener { _, _ -> updatePresentation() }
             }
             actionButtons += button
             addView(button)
@@ -239,9 +250,9 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
 
     private fun updatePager() {
         val show = pageCount > 1
-        listOf(previousPage, pageLabel, nextPage).forEach { it.visibility = if (show) VISIBLE else GONE }
-        previousPage.isEnabled = page > 0
-        nextPage.isEnabled = page + 1 < pageCount
+        listOf(previousPage, pageLabel, nextPage).forEach { it.visibility = if (show) wheelVisibility else GONE }
+        previousPage.isEnabled = !actionCommitted && page > 0
+        nextPage.isEnabled = !actionCommitted && page + 1 < pageCount
         previousPage.alpha = if (previousPage.isEnabled) 1f else 0.3f
         nextPage.alpha = if (nextPage.isEnabled) 1f else 0.3f
         pageLabel.text = context.getString(R.string.radial_page_label, page + 1, pageCount)
@@ -323,6 +334,13 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
         isFocusable = true
         isClickable = true
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        setOnFocusChangeListener { button, focused ->
+            if (focused && !trackingGesture) {
+                highlightedIndex = -1
+                if (button in actionButtons) clearActionFeedback()
+            }
+            updatePresentation()
+        }
     }
 
     private fun updateCenterLabel() {
@@ -333,7 +351,7 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
             centerButton.contentDescription = "$message. ${context.getString(R.string.radial_close_menu)}"
             return
         }
-        actionError?.let { message ->
+        actionFeedback?.let { message ->
             centerButton.text = message
             centerButton.textSize = 11f
             centerButton.maxLines = if (compactLayout) 2 else 5
@@ -353,7 +371,13 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
         if (gtaModeEnabled) {
             val active = activeIndex()
             val title = actions.getOrNull(active)?.title ?: "ActionHalo"
-            val hint = if (active >= 0) "SLOT ${slotLabels[active]}  READY" else "HOLD AND RELEASE"
+            val hint = when {
+                active < 0 -> context.getString(R.string.radial_tap_to_close)
+                actionCommitted -> context.getString(R.string.radial_working, slotLabels[active])
+                trackingGesture -> context.getString(R.string.radial_release, slotLabels[active])
+                highlightedIndex >= 0 -> context.getString(R.string.radial_click, slotLabels[active])
+                else -> context.getString(R.string.radial_enter, slotLabels[active])
+            }
             centerButton.textSize = 15f
             centerButton.maxLines = 4
             centerButton.typeface = Typeface.create("sans-serif-black", Typeface.NORMAL)
@@ -404,7 +428,7 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
         sourceOptions.measure(exactly(dp(48f).toInt()), exactly(dp(48f).toInt()))
         if (!interactionStarted) {
             val nextCount = effectivePageSize(measuredWidth, measuredHeight)
-            val nextCompact = min(measuredWidth, measuredHeight) < dp(240f)
+            val nextCompact = needsCompactLayout(measuredWidth, measuredHeight)
             if (nextCount != actionsPerPage || nextCompact != compactLayout) {
                 val firstIndex = page * actionsPerPage
                 actionsPerPage = nextCount
@@ -486,9 +510,14 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
         view.layout(left, top, left + view.measuredWidth, top + view.measuredHeight)
     }
 
+    // Below 300dp, GTA numbers crowd out icons and ordinary icons can extend past the tap area.
+    // A 320dp phone with 8dp margins on both sides still has room for the wheel.
+    private fun needsCompactLayout(availableWidth: Int, availableHeight: Int) =
+        min(availableWidth, availableHeight) in 1 until dp(MIN_WHEEL_DP.toFloat()).toInt()
+
     private fun effectivePageSize(availableWidth: Int, availableHeight: Int): Int {
         val configured = HaloAppearance.actionsPerPage(context)
-        if (availableWidth <= 0 || availableHeight <= 0 || min(availableWidth, availableHeight) >= dp(240f)) return configured
+        if (!needsCompactLayout(availableWidth, availableHeight)) return configured
         return minOf(configured, if (availableHeight < dp(208f)) 2 else 4)
     }
 
@@ -550,11 +579,14 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
         }
     }
 
+    private fun screenOrigin() = screenOriginForAnchor?.invoke()
+        ?: IntArray(2).also(::getLocationOnScreen).let { it[0].toFloat() to it[1].toFloat() }
+
     private fun safeAnchorShift(x: Float, y: Float): Pair<Float, Float> {
         val layout = geometry ?: return 0f to 0f
         val visible = Rect().also(::getWindowVisibleDisplayFrame)
         if (visible.isEmpty) return 0f to 0f
-        val origin = screenOriginForAnchor?.invoke() ?: IntArray(2).also(::getLocationOnScreen).let { it[0].toFloat() to it[1].toFloat() }
+        val origin = screenOrigin()
         val content = RectF(layout.centerX - layout.outerRadius - dp(8f), layout.centerY - layout.outerRadius - dp(8f),
             layout.centerX + layout.outerRadius + dp(8f), layout.centerY + layout.outerRadius + dp(8f))
         if (pageCount > 1) content.union(pagerBounds)
@@ -588,10 +620,10 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = layout.outerRadius - layout.innerRadius
         paint.strokeCap = Paint.Cap.BUTT
+        val active = activeIndex()
         actions.indices.forEach { index ->
-            val selected = index == highlightedIndex || actionButtons[index].isFocused
-            paint.color = if (selected) ACCENT else RING
-            val gap = if (actions.size > 1) 2.5f else 0f
+            paint.color = if (index == active) ACCENT else RING
+            val gap = layout.ordinarySectorGapDegrees
             canvas.drawArc(circleBounds, layout.sectorStartDegrees(index) + gap / 2f, layout.sweepDegrees - gap, false, paint)
         }
         paint.style = Paint.Style.FILL
@@ -617,7 +649,14 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 interactionStarted = true
-                onInteractionStarted?.invoke()
+                pressX = event.x
+                pressY = event.y
+                dragging = false
+                val target = touchTarget(pressX, pressY)
+                pressedTarget = target
+                startedOnVisibleAction = !actionCommitted && target is RadialGeometry.Target.Action &&
+                    actionButtons.getOrNull(target.index)?.isEnabled == true
+                if (!actionCommitted) onInteractionStarted?.invoke()
                 activePointerId = event.getPointerId(0)
                 trackingGesture = true
                 parent?.requestDisallowInterceptTouchEvent(true)
@@ -637,14 +676,14 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
                             val shift = safeAnchorShift(requestedX, requestedY)
                             translationX += shift.first
                             translationY += shift.second
-                            constrainedAnchorPress = kotlin.math.abs(requestedX - shift.first) > 1f || kotlin.math.abs(requestedY - shift.second) > 1f
-                            anchorPressX = event.x - shift.first
-                            anchorPressY = event.y - shift.second
-                            highlight(layout.centerX, layout.centerY)
-                        } else highlight(event.x, event.y)
+                            pressX -= shift.first
+                            pressY -= shift.second
+                            pressedTarget = RadialGeometry.Target.Center
+                        }
                         // Later presses keep the center reachable for dismissal, even after cancellation or paging.
                         touchAnchorSet = true
-                    } else highlight(event.x, event.y)
+                    }
+                    highlight(pressedTarget, refreshHint = true)
                 }
                 return true
             }
@@ -655,10 +694,7 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
                 else if (pagingGesture) {
                     pressedPageButton?.isPressed = pageButtonAt(event.getX(pointerIndex), event.getY(pointerIndex)) === pressedPageButton
                 } else {
-                    val x = event.getX(pointerIndex)
-                    val y = event.getY(pointerIndex)
-                    if (constrainedAnchorPress && hypot(x - anchorPressX, y - anchorPressY) > touchSlop) constrainedAnchorPress = false
-                    if (!constrainedAnchorPress) highlight(x, y, stable = true)
+                    highlight(gestureTarget(event, pointerIndex))
                 }
                 return true
             }
@@ -681,9 +717,7 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
                     if (activate) button?.performClick()
                     return true
                 }
-                val target = if (pointerIndex < 0) null
-                else if (constrainedAnchorPress) RadialGeometry.Target.Center
-                else touchTarget(event.getX(pointerIndex), event.getY(pointerIndex), stable = true)
+                val target = if (pointerIndex < 0) null else gestureTarget(event, pointerIndex)
                 cancelGesture()
                 performClick()
                 when (target) {
@@ -708,37 +742,58 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && event.action == KeyEvent.ACTION_UP) {
-            onDismiss?.invoke()
+        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled && !hideInlinePanel()) onDismiss?.invoke()
             return true
+        }
+        // A mouse may have moved since focus last changed. Preview the native key target on DOWN.
+        if (event.action == KeyEvent.ACTION_DOWN && !trackingGesture && highlightedIndex >= 0) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_SPACE -> {
+                    highlightedIndex = -1
+                    updatePresentation()
+                }
+            }
         }
         return super.dispatchKeyEvent(event)
     }
 
     override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        // Hover (including EXIT) must not replace the preview owned by a held finger or key.
+        if (inlinePanel != null || trackingGesture || findFocus()?.isPressed == true) {
+            return super.dispatchHoverEvent(event)
+        }
         // Observe before dispatch: the real Button children consume hover over their icons.
         // Touch exploration still follows the unmodified native accessibility path.
         if (event.isFromSource(InputDevice.SOURCE_MOUSE) || event.isFromSource(InputDevice.SOURCE_STYLUS)) {
             when (event.actionMasked) {
-                MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> highlight(event.x, event.y)
+                MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> highlight(touchTarget(event.x, event.y))
                 MotionEvent.ACTION_HOVER_EXIT -> { highlightedIndex = -1; updatePresentation() }
             }
         }
         return super.dispatchHoverEvent(event)
     }
 
-    private fun highlight(x: Float, y: Float, stable: Boolean = false) {
-        val next = (touchTarget(x, y, stable) as? RadialGeometry.Target.Action)?.index
+    private fun highlight(target: RadialGeometry.Target?, refreshHint: Boolean = false) {
+        if (actionCommitted) return
+        val next = (target as? RadialGeometry.Target.Action)?.index
             ?.takeIf { actionButtons.getOrNull(it)?.isEnabled == true } ?: -1
-        if (next == highlightedIndex) return
+        if (next == highlightedIndex) {
+            // Pressing the hovered icon changes the hint from click to release.
+            if (refreshHint) updateCenterLabel()
+            return
+        }
         highlightedIndex = next
+        if (next >= 0) clearActionFeedback()
         if (trackingGesture && HaloAppearance.hapticsEnabled(context) && next >= 0) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         updatePresentation()
     }
 
     private fun cancelGesture() {
         trackingGesture = false
-        constrainedAnchorPress = false
+        startedOnVisibleAction = false
+        pressedTarget = null
+        dragging = false
         pagingGesture = false
         pressedPageButton?.isPressed = false
         pressedPageButton = null
@@ -755,7 +810,7 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
         it.visibility == VISIBLE && it.isEnabled && x >= it.left && x < it.right && y >= it.top && y < it.bottom
     }
 
-    private fun touchTarget(x: Float, y: Float, stable: Boolean = false): RadialGeometry.Target? {
+    private fun touchTarget(x: Float, y: Float, directional: Boolean = false): RadialGeometry.Target? {
         if (isOverPager(x, y)) return RadialGeometry.Target.Gap
         if (compactLayout) {
             if (x < 0 || y < 0 || x >= width || y >= height) return RadialGeometry.Target.Outside
@@ -763,10 +818,25 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
             val index = actionButtons.indexOfFirst { x >= it.left && x < it.right && y >= it.top && y < it.bottom }
             return if (index >= 0) RadialGeometry.Target.Action(index) else RadialGeometry.Target.Gap
         }
-        return if (stable) geometry?.dragTarget(x, y, highlightedIndex) else geometry?.hitTest(x, y)
+        return if (directional) geometry?.dragTarget(x, y, highlightedIndex) else geometry?.tapTarget(x, y)
+    }
+
+    private fun gestureTarget(event: MotionEvent, pointer: Int): RadialGeometry.Target? {
+        val x = event.getX(pointer)
+        val y = event.getY(pointer)
+        if (!dragging) {
+            dragging = hypot(x - pressX, y - pressY) > touchSlop || (0 until event.historySize).any { sample ->
+                hypot(event.getHistoricalX(pointer, sample) - pressX, event.getHistoricalY(pointer, sample) - pressY) > touchSlop
+            }
+        }
+        if (dragging) return touchTarget(x, y, directional = true)
+        // A tap belongs to the visible target where it started, even with small finger jitter.
+        val start = pressedTarget
+        return if (start is RadialGeometry.Target.Action && touchTarget(x, y) != start) RadialGeometry.Target.Gap else start
     }
 
     private fun activeIndex(): Int {
+        if (actionCommitted) return committedIndex
         val index = if (highlightedIndex >= 0 || trackingGesture) highlightedIndex else actionButtons.indexOfFirst { it.isFocused }
         return index.takeIf { actionButtons.getOrNull(it)?.isEnabled == true } ?: -1
     }
@@ -774,9 +844,10 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
     private fun updateActionAvailability() {
         val canOpenLink = !selectionTextKnown || ActionUrls.normalizeOpenUrl(selectedText) != null
         actionButtons.forEachIndexed { index, button ->
-            val enabled = actions[index].type != ActionType.OPEN_URL || canOpenLink
+            // Keep the submitted icon and its keyboard focus visible while preventing another click.
+            val enabled = if (actionCommitted) index == committedIndex else actions[index].type != ActionType.OPEN_URL || canOpenLink
             button.isEnabled = enabled
-            button.isClickable = enabled
+            button.isClickable = enabled && !actionCommitted
             button.isFocusable = enabled && inlinePanel == null
             if (!enabled) button.clearFocus()
         }
@@ -803,9 +874,13 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
     private fun activateAction(index: Int) {
         val action = actions.getOrNull(index) ?: return
         if (inlinePanel != null || actionCommitted || !actionButtons[index].isEnabled) return
-        startInteractionIfNeeded()
-        actionCommitted = true
-        highlightedIndex = index
+        startInteractionIfNeeded(onAction = true)
+        clearActionFeedback()
+        committedIndex = index
+        SelectionDiagnostics.trace(SelectionDiagnostics.Trace.HALO_ACTION_SELECTED)
+        highlightedIndex = -1
+        updatePager()
+        updateActionAvailability()
         updatePresentation()
         if (gtaModeEnabled) {
             removeCallbacks(clearFlash)
@@ -817,11 +892,62 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
         onActionSelected?.invoke(action)
     }
 
+    internal val isReviewingSelection get() = inlinePanel?.tag == R.string.selection_review_hint
+
+    internal fun showSelectionReview(action: HaloAction, onConfirm: () -> Unit, onCancel: () -> Unit) {
+        beginInteractionSession()
+        val panel = HaloUi.column(context, 12).apply {
+            tag = R.string.selection_review_hint
+            background = HaloUi.shape(context, HaloUi.surface)
+        }
+        val column = HaloUi.column(context)
+        column.addView(HaloUi.label(context, context.getString(R.string.selection_review_hint), 14f, HaloUi.secondary))
+        column.addView(HaloUi.label(context, selectedText).apply {
+            val space = HaloUi.dp(context, 12)
+            setPadding(0, space, 0, space)
+        })
+        panel.addView(ScrollView(context).apply { addView(column) },
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        val controls = LinearLayout(context)
+        controls.addView(HaloUi.button(context, context.getString(R.string.cancel)).apply {
+            setOnClickListener { if (inlinePanel === panel) onCancel() }
+        }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        controls.addView(HaloUi.button(context, action.title, primary = true).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            // A second tap at the old sector must not double as confirmation.
+            isEnabled = false
+            postDelayed({ isEnabled = true }, ViewConfiguration.getDoubleTapTimeout().toLong())
+            setOnClickListener {
+                if (inlinePanel === panel && isEnabled) {
+                    hideInlinePanel()
+                    onConfirm()
+                }
+            }
+        }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.3f))
+        panel.addView(controls)
+        showInlinePanel(panel)
+    }
+
     internal fun showInlinePanel(panel: View) {
         hideInlinePanel()
         cancelGesture()
+        // An edge-anchored wheel can leave its blank margins offscreen. Settings fill those margins.
+        if (isAttachedToWindow && (translationX != 0f || translationY != 0f)) {
+            val visible = Rect().also(::getWindowVisibleDisplayFrame)
+            if (!visible.isEmpty) {
+                val (x, y) = screenOrigin()
+                val bounds = RectF(x, y, x + width, y + height)
+                val (dx, dy) = HaloSafeArea.fittedShift(visible, bounds, 0f, 0f, dp(4f))
+                wheelPositionBeforePanel = translationX to translationY
+                translationX += dx
+                translationY += dy
+            }
+        }
         inlinePanel = panel
         for (index in 0 until childCount) getChildAt(index).apply {
+            // A short settings panel can leave the wheel's footer exposed.
+            if (visibility == VISIBLE) visibility = INVISIBLE
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             isFocusable = false
         }
@@ -831,11 +957,17 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
         invalidate()
     }
 
-    internal fun hideInlinePanel() {
-        val panel = inlinePanel ?: return
+    internal fun hideInlinePanel(): Boolean {
+        val panel = inlinePanel ?: return false
         removeView(panel)
         inlinePanel = null
+        wheelPositionBeforePanel?.let { (x, y) ->
+            translationX = x
+            translationY = y
+            wheelPositionBeforePanel = null
+        }
         for (index in 0 until childCount) getChildAt(index).apply {
+            if (visibility == INVISIBLE) visibility = VISIBLE
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             isFocusable = this is Button
         }
@@ -843,41 +975,49 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
         if (!isInTouchMode) sourceOptions.requestFocus()
         requestLayout()
         invalidate()
+        return true
     }
 
     fun showActionFeedback(message: Int) {
-        removeCallbacks(clearActionError)
-        actionError = null
-        showOperationStatus(context.getString(message))
-        postDelayed(clearFeedback, 1_800)
+        showTimedFeedback(context.getString(message), 1_800)
+    }
+
+    fun showActionError(message: Int) {
+        showTimedFeedback(context.getString(message) + "\n" + context.getString(R.string.action_retry_hint), 5_000)
+    }
+
+    // A result can yield to the next preview. An in-progress operation owns its label until it ends.
+    private fun showTimedFeedback(message: String, durationMs: Long) {
+        clearActionFeedback()
+        operationStatus = null
+        actionFeedback = message
+        updateCenterLabel()
+        announceForAccessibility(message)
+        postDelayed(expireFeedback, durationMs)
+    }
+
+    private fun clearActionFeedback() {
+        if (actionFeedback == null) return
+        removeCallbacks(expireFeedback)
+        actionFeedback = null
     }
 
     /** Retry a failed external action without reopening or moving the wheel. */
     fun beginInteractionSession() {
-        removeCallbacks(clearFeedback)
-        actionCommitted = false
+        committedIndex = -1
         operationStatus = null
         updatePager()
+        updateActionAvailability()
         removeCallbacks(clearFlash)
         flashIndex = -1
         cancelGesture()
     }
 
-    fun showActionError(message: Int) {
-        operationStatus = null
-        updatePager()
-        removeCallbacks(clearActionError)
-        actionError = context.getString(message) + "\n" + context.getString(R.string.action_retry_hint)
-        updateCenterLabel()
-        announceForAccessibility(actionError)
-        postDelayed(clearActionError, 5_000)
-    }
-
     /** Busy feedback stays inside the wheel; its close and outside gestures remain available. */
     fun showOperationStatus(message: String?) {
-        removeCallbacks(clearFeedback)
         val next = message?.takeIf { it.isNotBlank() }
         if (operationStatus == next) return
+        clearActionFeedback()
         operationStatus = next
         updatePager()
         updateCenterLabel()
@@ -957,9 +1097,7 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
     }
 
     override fun onDetachedFromWindow() {
-        removeCallbacks(clearFeedback)
-        removeCallbacks(clearActionError)
-        actionError = null
+        clearActionFeedback()
         removeCallbacks(clearFlash)
         flashIndex = -1
         cancelGesture()
@@ -971,6 +1109,7 @@ class RadialMenuView(context: Context) : FrameLayout(context) {
     private fun exactly(size: Int) = MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY)
 
     companion object {
+        const val MIN_WHEEL_DP = 300
         private const val GTA_SELECTION_SCALE = 1.22f
         private val SURFACE = Color.rgb(20, 25, 34)
         private val RING = Color.rgb(39, 47, 59)

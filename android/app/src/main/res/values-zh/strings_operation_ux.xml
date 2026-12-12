@@ -1,8 +1,18 @@
 <resources>
-    <string name="operation_waiting_source">正在等待原应用…</string>
-    <string name="operation_waiting_focus">正在等待恢复操作…</string>
+    <string name="selection_review_hint">原应用已停止提供文字，请核对刚才选中的内容再继续。</string>
+    <string name="selection_unavailable_on_tap">选文已失效，请重新选词，或复制后点快捷面板里的「复制后圆环」。</string>
+    <string name="selection_menu_moved">选文菜单位置已变</string>
+    <string name="confirm_copied_text">请确认要使用的文字</string>
+    <string name="manual_copy_only">点原菜单的「复制」即可完成。</string>
+    <string name="manual_copy_instruction">点原菜单的「复制」，核对文字后继续「%1$s」。若未自动跳转，请点「我已复制」。</string>
+    <string name="manual_copy_done">我已复制</string>
+    <string name="wechat_copy_instruction">请点微信原菜单的「复制」，复制后自动执行「%1$s」。未跳转时再点「我已复制」。</string>
+    <string name="manual_copy_unavailable">未找到本次复制的文字，请重新选择原文。</string>
+    <string name="operation_source_timeout">无法取得选文，请在原应用中点「复制」或重新选择文字。</string>
+    <string name="operation_waiting_focus">操作已暂停，请回到选文所在页面继续。</string>
+    <string name="operation_getting_selection">正在获取选中文字…</string>
     <string name="operation_reading_selection">正在读取所选文字…</string>
-    <string name="operation_retry_read">暂未取得选文，点击动作重试</string>
+    <string name="operation_retry_read">暂时无法读取选文。重新读取后可继续「%1$s」。</string>
     <string name="settings_more_actions">更多操作 ▾</string>
     <string name="summary_all_apps">全部应用</string>
     <string name="summary_only_apps">仅 %1$s</string>

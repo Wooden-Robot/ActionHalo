@@ -551,7 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Use the selection event tap too; cross-app AppKit notifications can be missed.
         if radialMenuWindow == nil && pastePopupWindow == nil {
             result = .noMenu
-        } else if (pastePopupWindow != nil && type != .leftMouseDown) || Self.shouldDismissMenus(
+        } else if type != .leftMouseDown || Self.shouldDismissMenus(
             atScreenPoint: screenPoint,
             radialMenuWindow: radialMenuWindow,
             pastePopupWindow: pastePopupWindow
@@ -2032,8 +2032,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return !(radialMenuWindow?.canBecomeKey == true &&
                 event.window === radialMenuWindow &&
                 event.modifierFlags.intersection([.command, .control, .option]).isEmpty)
-        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            if pastePopupWindow != nil, event.type != .leftMouseDown { return true }
+        case .rightMouseDown, .otherMouseDown:
+            return true
+        case .leftMouseDown:
             let screenPoint = event.window?.convertPoint(toScreen: event.locationInWindow)
                 ?? event.cgEvent.flatMap { AccessibilityManager.appKitScreenPoint(for: $0.location) }
                 ?? event.locationInWindow
@@ -2043,7 +2044,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 pastePopupWindow: pastePopupWindow
             )
         case .scrollWheel:
-            return true
+            return !TextSelectionMonitor.isStationaryScroll(event)
         default:
             return false
         }

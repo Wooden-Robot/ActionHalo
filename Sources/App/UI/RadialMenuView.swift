@@ -32,7 +32,7 @@ final class RadialMenuView: NSView {
     private let baseOuterRadius: CGFloat = 130
     private let baseInnerRadius: CGFloat = 85
     private let baseIconSize: CGFloat = 32
-    private let selectionDeadzoneRadius: CGFloat = 16
+    private let minimumDirectionalDragDistance: CGFloat = 16
     private let centerCoreInset: CGFloat = 10
     private let outsideDismissPadding: CGFloat = 60
     
@@ -70,6 +70,21 @@ final class RadialMenuView: NSView {
     var onItemSelected: ((RadialMenuItem) -> Void)?
     
     private var hoveredIndex: Int = -1
+    private enum MouseTarget: Equatable {
+        case center, outside, unavailable
+        case action(Int)
+
+        var index: Int {
+            if case .action(let index) = self { return index }
+            return -1
+        }
+    }
+
+    private struct MousePress {
+        let origin: NSPoint
+        let target: MouseTarget
+    }
+    private var mousePress: MousePress?
     private var acceptsInteraction = true
     private var keyboardNavigationEnabled = false
     private let actionGate = SingleFireActionGate()
@@ -125,8 +140,13 @@ final class RadialMenuView: NSView {
     private let hoverGlowRadius: CGFloat = 12
     private var centerLabelText: String = "ActionHalo"
     private var centerLabelColor: NSColor = .white
-    private var centerSubtitleText: String = "HOLD AND RELEASE"
-    private var centerSubtitleColor: NSColor = NSColor(white: 1.0, alpha: 0.42)
+    private enum HighlightInput { case hover, press, keyboard }
+    private var highlightInput: HighlightInput = .hover
+    // Resolve once per wheel, outside the mouse movement path.
+    private let idleHint = "Click center to close".localized
+    private let hoverHint = "%02d  Click to select".localized
+    private let pressHint = "%02d  Release to select".localized
+    private let keyboardHint = "%02d  ↵ Run · Esc Close".localized
     
     // MARK: - Centers
     
@@ -233,6 +253,7 @@ final class RadialMenuView: NSView {
     }
 
     func beginInteractionSession() {
+        mousePress = nil
         acceptsInteraction = true
         keyboardNavigationEnabled = false
         setAccessibilityHelp(nil)
@@ -241,6 +262,7 @@ final class RadialMenuView: NSView {
     }
 
     func endInteractionSession() {
+        mousePress = nil
         acceptsInteraction = false
         _ = actionGate.consume()
         updateAccessibilityEnabledState()
@@ -310,8 +332,6 @@ final class RadialMenuView: NSView {
             centerSubtitleLabel?.isHidden = true
             centerLabelText = "ActionHalo"
             centerLabelColor = .white
-            centerSubtitleText = "HOLD AND RELEASE"
-            centerSubtitleColor = NSColor(white: 1.0, alpha: 0.42)
             return
         }
         
@@ -633,11 +653,9 @@ final class RadialMenuView: NSView {
         centerLabel?.opacity = centerTextOpacity
         centerLabelText = "ActionHalo"
         centerLabelColor = .white
-        centerSubtitleLabel?.string = isGTAModeEnabled ? "HOLD AND RELEASE" : ""
-        centerSubtitleLabel?.foregroundColor = NSColor(white: 1.0, alpha: isGTAModeEnabled ? 0.42 : 0.0).cgColor
+        highlightInput = .hover
+        updateCenterSubtitle(for: -1)
         centerSubtitleLabel?.opacity = centerTextOpacity
-        centerSubtitleText = isGTAModeEnabled ? "HOLD AND RELEASE" : ""
-        centerSubtitleColor = NSColor(white: 1.0, alpha: isGTAModeEnabled ? 0.42 : 0.0)
         centerCircleLayer?.opacity = centerCoreOpacity
         
         if needsGeometryRebuild {
@@ -697,7 +715,7 @@ final class RadialMenuView: NSView {
             if case .pagePrev = menuItems[$0].action { return false }
             return menuItems[$0].isExecutable
         }
-        highlightItem(at: firstAction ?? menuItems.firstIndex(where: \.isExecutable) ?? -1)
+        highlightItem(at: firstAction ?? menuItems.firstIndex(where: \.isExecutable) ?? -1, input: .keyboard)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -728,7 +746,9 @@ final class RadialMenuView: NSView {
         for offset in 1...menuItems.count {
             let index = (start + step * offset + menuItems.count) % menuItems.count
             if menuItems[index].isExecutable {
-                highlightItem(at: index)
+                // Once the keyboard takes over, releasing the old press must not run a different action.
+                mousePress = nil
+                highlightItem(at: index, input: .keyboard)
                 return
             }
         }
@@ -744,7 +764,11 @@ final class RadialMenuView: NSView {
         }
     }
 
-    private func highlightItem(at index: Int) {
+    private func highlightItem(at index: Int, input: HighlightInput = .hover) {
+        if index != hoveredIndex || input != highlightInput {
+            highlightInput = input
+            updateCenterSubtitle(for: index)
+        }
         guard index != hoveredIndex else { return }
         if sectorLayers.indices.contains(hoveredIndex) {
             unhoverSector(at: hoveredIndex)
@@ -753,7 +777,6 @@ final class RadialMenuView: NSView {
             hoverSector(at: index)
         } else {
             updateCenterLabel(text: "ActionHalo", color: .white)
-            updateCenterSubtitle(text: isGTAModeEnabled ? "HOLD AND RELEASE" : "", color: NSColor(white: 1.0, alpha: isGTAModeEnabled ? 0.42 : 0.0))
         }
         hoveredIndex = index
         if keyboardNavigationEnabled { announceKeyboardSelection() }
@@ -762,7 +785,7 @@ final class RadialMenuView: NSView {
     override func mouseMoved(with event: NSEvent) {
         guard acceptsInteraction else { return }
         let point = convert(event.locationInWindow, from: nil)
-        highlightItem(at: hitTestSector(at: point))
+        highlightItem(at: mouseTarget(at: point).index)
     }
     
     override func mouseExited(with event: NSEvent) {
@@ -771,47 +794,57 @@ final class RadialMenuView: NSView {
     }
     
     override var acceptsFirstResponder: Bool { true }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        acceptsInteraction
+    }
     
     override func mouseDown(with event: NSEvent) {
         guard acceptsInteraction else { return }
-        // Catch to ensure we receive mouseUp/mouseDragged
+        // AppKit can deliver a Control-click as a primary mouse event.
+        if event.modifierFlags.contains(.control) {
+            endInteractionSession()
+            onDismissRequested?()
+            return
+        }
         let point = convert(event.locationInWindow, from: nil)
-        highlightItem(at: hitTestSector(at: point))
+        let target = mouseTarget(at: point)
+        mousePress = MousePress(origin: point, target: target)
+        highlightItem(at: target.index, input: .press)
     }
     
     override func mouseDragged(with event: NSEvent) {
-        guard acceptsInteraction else { return }
+        guard acceptsInteraction, mousePress != nil else { return }
         let point = convert(event.locationInWindow, from: nil)
-        highlightItem(at: hitTestSector(at: point))
+        highlightItem(at: pressedTarget(at: point).index, input: .press)
     }
     
     override func mouseUp(with event: NSEvent) {
-        guard acceptsInteraction else { return }
+        guard acceptsInteraction, mousePress != nil else { return }
         let point = convert(event.locationInWindow, from: nil)
-        
-        let dx = point.x - trackingCenter.x
-        let dy = point.y - trackingCenter.y
-        let distanceSquared = dx * dx + dy * dy
-        let dismissRadius = outerRadius + outsideDismissPadding
-        let deadzoneSquared = selectionDeadzoneRadius * selectionDeadzoneRadius
-        
-        // If they click far away, dismiss
-        if distanceSquared > dismissRadius * dismissRadius {
-            guard actionGate.consume() else { return }
+        let target = pressedTarget(at: point)
+        mousePress = nil
+        switch target {
+        case .center, .outside:
             endInteractionSession()
             onDismissRequested?()
-            return
+        case .unavailable:
+            highlightItem(at: -1)
+        case .action(let index):
+            activateItem(at: index)
         }
-        
-        // Match the hit-test boundary so a central release always cancels.
-        if distanceSquared <= deadzoneSquared {
-            guard actionGate.consume() else { return }
-            endInteractionSession()
-            onDismissRequested?()
-            return
+    }
+
+    private func pressedTarget(at point: NSPoint) -> MouseTarget {
+        guard let mousePress else { return .unavailable }
+        let distance = hypot(point.x - mousePress.origin.x, point.y - mousePress.origin.y)
+        let allowsDrag = mousePress.target == .center || mousePress.target.index >= 0
+        if allowsDrag && distance > minimumDirectionalDragDistance {
+            return mouseTarget(at: point, directional: true)
         }
-        
-        activateItem(at: hitTestSector(at: point))
+        let target = mouseTarget(at: point)
+        if case .action = target, target != mousePress.target { return .unavailable }
+        return target
     }
 
     @discardableResult
@@ -823,7 +856,7 @@ final class RadialMenuView: NSView {
               actionGate.consume() else { return false }
 
         let item = menuItems[index]
-        highlightItem(at: index)
+        highlightItem(at: index, input: highlightInput)
         endInteractionSession()
         flashSector(at: index) { [weak self] in
             self?.onItemSelected?(item)
@@ -866,7 +899,6 @@ final class RadialMenuView: NSView {
         if index < menuItems.count {
             let item = menuItems[index]
             updateCenterLabel(text: item.title, color: centerHoverLabelColor)
-            updateCenterSubtitle(text: centerSubtitle(for: item, index: index), color: centerSubtitleColor(for: item))
         }
     }
     
@@ -937,66 +969,35 @@ final class RadialMenuView: NSView {
         CATransaction.commit()
     }
     
-    private func updateCenterSubtitle(text: String, color: NSColor) {
+    private func updateCenterSubtitle(for index: Int) {
         guard let subtitle = centerSubtitleLabel else { return }
-        guard centerSubtitleText != text || centerSubtitleColor != color else { return }
-        centerSubtitleText = text
-        centerSubtitleColor = color
-        
+        let format: String
+        switch highlightInput {
+        case .keyboard: format = keyboardHint
+        case .hover: format = hoverHint
+        case .press: format = pressHint
+        }
+        let hasAction = menuItems.indices.contains(index)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        subtitle.string = text
-        subtitle.foregroundColor = color.cgColor
+        subtitle.string = hasAction ? String(format: format, index + 1) : idleHint
+        subtitle.foregroundColor = NSColor(white: 1, alpha: hasAction ? 0.8 : 0.65).cgColor
         CATransaction.commit()
-    }
-    
-    private func centerSubtitle(for item: RadialMenuItem, index: Int) -> String {
-        guard isGTAModeEnabled else { return "" }
-        if keyboardNavigationEnabled { return "ENTER · SELECT  ESC · CLOSE".localized }
-        let slot = String(format: "%02d", index + 1)
-        
-        switch item.action {
-        case .pageNext:
-            return "PAGE CONTROL"
-        case .pagePrev:
-            return "PAGE CONTROL"
-        default:
-            if !item.isExecutable {
-                return "SLOT \(slot)  LOCKED"
-            }
-            return "SLOT \(slot)  READY"
-        }
-    }
-    
-    private func centerSubtitleColor(for item: RadialMenuItem) -> NSColor {
-        guard isGTAModeEnabled else {
-            return NSColor(white: 1.0, alpha: 0.0)
-        }
-        switch item.action {
-        case .pageNext, .pagePrev:
-            return NSColor(white: 1.0, alpha: 0.5)
-        default:
-            return item.isExecutable
-                ? NSColor(white: 1.0, alpha: 0.65)
-                : NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.82, alpha: 0.6)
-        }
     }
     
     // MARK: - Hit Testing
     
-    private func hitTestSector(at point: NSPoint) -> Int {
+    private func mouseTarget(at point: NSPoint, directional: Bool = false) -> MouseTarget {
         let center = trackingCenter
         let dx = point.x - center.x
         let dy = point.y - center.y
         let distanceSquared = dx * dx + dy * dy
-        let deadzoneSquared = selectionDeadzoneRadius * selectionDeadzoneRadius
-        let selectionRadius = outerRadius + outsideDismissPadding
-        // Stationary clicks near the center cancel instead of selecting a sector.
-        if distanceSquared <= deadzoneSquared || distanceSquared > selectionRadius * selectionRadius {
-            return -1
+        let selectionRadius = directional ? outerRadius + outsideDismissPadding : outerRadius
+        if distanceSquared > selectionRadius * selectionRadius { return .outside }
+        if distanceSquared <= minimumDirectionalDragDistance * minimumDirectionalDragDistance ||
+            (!directional && distanceSquared < innerRadius * innerRadius) {
+            return .center
         }
-        
-        guard hitTestBounds.count > 0 else { return -1 }
         
         // Convert mouse angle to standard trigonometric angle (0 to 2π, counter-clockwise from right)
         var angle = atan2(dy, dx)
@@ -1006,7 +1007,6 @@ final class RadialMenuView: NSView {
         
         // hitTestBounds are stored as (start: larger angle, end: smaller angle) in standard trig
         // going clockwise starting from π/2. Because they can wrap around 0, we need to check both.
-        // Also note that gaps are not included in the bounds, so hovering over a gap returns -1.
         for (i, bounds) in hitTestBounds.enumerated() {
             var start = bounds.start
             var end = bounds.end
@@ -1020,19 +1020,19 @@ final class RadialMenuView: NSView {
             if start > end {
                 // Normal case: sector doesn't cross the 0 angle line
                 if angle <= start && angle >= end {
-                    return menuItems[i].isExecutable ? i : -1
+                    return menuItems[i].isExecutable ? .action(i) : .unavailable
                 }
             } else {
                 // Wrapping case: sector crosses the 0 angle (e.g. start is 0.1, end is 6.0)
                 // Since start > end is false, it means start wrapped around and is now smaller than end.
                 // It's conceptually standard trig clockwise: 0.1 down to 0, then 2π down to 6.0.
                 if angle <= start || angle >= end {
-                    return menuItems[i].isExecutable ? i : -1
+                    return menuItems[i].isExecutable ? .action(i) : .unavailable
                 }
             }
         }
         
-        return -1
+        return .unavailable
     }
     
     override func hitTest(_ point: NSPoint) -> NSView? {

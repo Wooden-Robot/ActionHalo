@@ -182,7 +182,8 @@ internal class ConfigurationBackup(private val context: Context) {
     fun export(): String {
         val actions = store.snapshot()
         val ids = store.snapshotActionIds(actions)
-        val profiles = JSONObject(rules.getString("profiles", "{}") ?: "{}")
+        // Export only profiles. Local menu permissions and pauses stay on this device.
+        val profiles = JSONObject(rules.getString(AppRulesStore.PROFILES, "{}") ?: "{}")
         profiles.keys().forEach { packageName ->
             val profile = profiles.getJSONObject(packageName)
             profile.optJSONArray("actions")?.let { ordered ->
@@ -277,7 +278,7 @@ internal class ConfigurationBackup(private val context: Context) {
                 }
             }
         }.apply()
-        rules.edit().putString("profiles", validated.getJSONObject("appRules").toString()).apply()
+        rules.edit().putString(AppRulesStore.PROFILES, validated.getJSONObject("appRules").toString()).apply()
         ActionDestinations(context).restoreSnapshot(validated.getJSONObject("destinations"))
     }
 

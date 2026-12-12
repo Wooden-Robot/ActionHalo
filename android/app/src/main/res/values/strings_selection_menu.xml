@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="selection_adjustment_hint">The first text selection opens the wheel automatically, without adjusting the range first. Selected text and its surrounding area remain available for adjustment; holding or dragging the wheel activates the GTA backdrop.</string>
+    <string name="selection_adjustment_hint">When an app shares its selection, the wheel can open on the first selection. Drag the handles to adjust it. If WeChat only shows a Copy menu, open WeChat selection settings above.</string>
     <string name="selection_long_press_only">Long press received · waiting for a valid selection or supported Copy menu</string>
-    <string name="selection_open_halo">Open halo</string>
-    <string name="selection_menu_helper_shown">Button mode · Open halo button available</string>
+    <string name="selection_open_halo">Open wheel</string>
+    <string name="selection_menu_helper_shown">Button mode · Open wheel button available</string>
     <string name="standard_menu_title">Selection menu compatibility</string>
-    <string name="standard_menu_body">Verified system, manufacturer and text-message Copy menus show the wheel as soon as the first selection is recognized. Handles remain usable; only choosing an action copies the exact text.</string>
+    <string name="standard_menu_body">Supported selection menus open the wheel by default. ActionHalo won’t tap Copy in WeChat for you. If it can’t read your selection directly, tap Copy in WeChat when prompted. Your action runs automatically if ActionHalo can verify the copy. Otherwise, review the text first.</string>
     <string name="standard_menu_off">Optional · enable to support more apps</string>
-    <string name="standard_menu_ready">Connected · select text to show the wheel automatically</string>
+    <string name="standard_menu_ready">Connected · supported Copy menus follow your app rules</string>
+    <string name="wechat_menu_ready">Connected · Global compatibility is off. WeChat selection menus are enabled separately.</string>
     <string name="standard_menu_consent_title">Show the halo for text selection menus?</string>
-    <string name="standard_menu_consent_body">ActionHalo uses accessibility access to recognize text selection toolbars, text-message menus and changes to the selection. The first supported Copy menu opens the wheel without requiring a range adjustment. Selection handles remain usable. An Open halo button appears only for apps you explicitly set to button mode. Showing either control does not copy or read text. Only after you choose an action will it press the verified Copy button, read that new text in a visible window, and perform your chosen action.\n\nIt does not scan page or chat contents, monitor the clipboard, or save selected text. Text is only passed to the app or website chosen by your action. You can turn this optional feature off at any time. Apps that do not expose their selection menu still require Share or the clipboard shortcut.</string>
+    <string name="standard_menu_consent_body">ActionHalo uses accessibility access to recognize selection toolbars, message menus and changes to the selection. Supported menus open the wheel by default. You can still drag the selection handles. Showing the wheel or button through menu compatibility does not copy or read the selection.\n\nWhen you choose an action, ActionHalo uses the current selection if available and authorized. It never taps Copy or requests an automatic copy in WeChat. If the selection is unavailable, tap Copy in WeChat yourself. Your action runs automatically if ActionHalo can verify the text you just copied. Otherwise, it asks you to review the text.\n\nIn other supported apps, choosing an action may request Copy through the original menu or text control. ActionHalo uses the newly copied text in a visible window. It does not scan page or chat contents, monitor the clipboard or save selected text. Text goes only to the app or website you choose. You can turn this off at any time.</string>
 </resources>

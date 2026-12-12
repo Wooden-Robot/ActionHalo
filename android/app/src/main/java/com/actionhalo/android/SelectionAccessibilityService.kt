@@ -40,10 +40,12 @@ class SelectionAccessibilityService : AccessibilityService() {
     private var overlayRoot: View? = null
     private var overlayWindow: SelectionHaloWindow? = null
     private var selectionToolbarWindowId: Int? = null
+    private var claimedSelectionMenuId: Int? = null
     private var overlaySelection: PendingSelection? = null
     private var deferredSelectionAction: HaloAction? = null
     private var selectionObscured = false
     private var holdingCopiedText = false
+    private var copiedSelectionEnded = false
     private val copyTimeout = Runnable { dismissCurrentSelection() }
     private val sourceTimeout = Runnable {
         if (deferredSelectionAction != null) Toast.makeText(this, R.string.copy_probe_expired, Toast.LENGTH_SHORT).show()
@@ -51,21 +53,25 @@ class SelectionAccessibilityService : AccessibilityService() {
     }
     private var lastSelection: SelectionKey? = null
     private var selectionPrimedOnly = false
+    private var scrollDismissedAt: Long? = null
+    private var userDismissedAt: Long? = null
     private var listenersRegistered = false
     private var lastCopyEventUptime = 0L
     // Short-lived window IDs and times only: no node contents, app names, or clipboard history.
     private val copyWindowOpenedAt = linkedMapOf<Int, Long>()
     private val clipboardHaloOverlay by lazy {
-        ClipboardHaloOverlay(this, canOperate = {
-            screenAvailable() && copyMenuEnabled()
+        ClipboardHaloOverlay(this, canOperate = { source ->
+            screenAvailable() && copyMenuEnabled() && appRules.hasMenuConsent(source.packageName) &&
+                (source.selectionReadOnTap == null || nativeSelectionEnabled(source.packageName))
         })
     }
     private val telegramCopyAssistant by lazy {
         TelegramCopyAssistant(this, ::availableScreenBounds,
             // Only a real selection event or a shown native entry owns the interaction.
-            { screenAvailable() && copyMenuEnabled() && !clipboardHaloOverlay.isShowing &&
-                pending == null && overlay == null && selectionHelper == null && (lastSelection == null || selectionPrimedOnly) },
-            ::clearSelection, ::openAssistedCopy)
+            { menuHost -> screenAvailable() && copyMenuEnabled() && !clipboardHaloOverlay.isShowing &&
+                pending?.blocksMenu != true && overlay == null && selectionHelper == null &&
+                (lastSelection == null || selectionPrimedOnly || scrollDismissedAt != null && lastSelection?.windowId != menuHost) },
+            ::clearSelection, ::openAssistedCopy, ::nativeSelectionEnabled)
     }
 
     private data class SelectionKey(
@@ -78,7 +84,12 @@ class SelectionAccessibilityService : AccessibilityService() {
     private data class PendingSelection(
         val source: AccessibilityNodeInfo,
         val key: SelectionKey,
-    )
+        val requestedSelection: Boolean = false,
+        val requireLiveRange: Boolean = false,
+        var scrolledAt: Long? = null,
+    ) {
+        val blocksMenu: Boolean get() = !requireLiveRange || scrolledAt != null
+    }
 
     private val showPending = Runnable { presentPendingSelection() }
     private val resumeSelection = Runnable {
@@ -99,16 +110,20 @@ class SelectionAccessibilityService : AccessibilityService() {
             copyWindowOpenedAt.clear()
             telegramCopyAssistant.clear()
             clipboardHaloOverlay.dismiss()
-            telegramCopyAssistant.setEnabled(settings.getBoolean(TelegramCopyPolicy.SETTING, false),
-                settings.getBoolean(TelegramCopyPolicy.STANDARD_MENU_SETTING, false))
+            updateMenuAccess()
         } else if (HaloAppearance.isAppearanceKey(key)) {
             handler.post { clearSelection(); telegramCopyAssistant.clear(); clipboardHaloOverlay.dismiss() }
         }
     }
-    private val rulesListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+    private val rulesListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         clearSelection()
         telegramCopyAssistant.clear()
         clipboardHaloOverlay.dismiss()
+        if (key == null || key == AppRulesStore.WECHAT_MENU_SETTING) updateMenuAccess()
+    }
+    private fun updateMenuAccess() {
+        telegramCopyAssistant.setEnabled(settings.getBoolean(TelegramCopyPolicy.SETTING, false),
+            appRules.hasStandardMenuConsent())
     }
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -129,8 +144,7 @@ class SelectionAccessibilityService : AccessibilityService() {
         AccessibilityHealthDiagnostics.recordConnected(this)
         SelectionDiagnostics.reset()
         TelegramCopyDiagnostics.reset()
-        telegramCopyAssistant.setEnabled(settings.getBoolean(TelegramCopyPolicy.SETTING, false),
-            settings.getBoolean(TelegramCopyPolicy.STANDARD_MENU_SETTING, false))
+        updateMenuAccess()
         if (!listenersRegistered) {
             settings.registerOnSharedPreferenceChangeListener(preferenceListener)
             rulesPreferences.registerOnSharedPreferenceChangeListener(rulesListener)
@@ -164,6 +178,10 @@ class SelectionAccessibilityService : AccessibilityService() {
                 appRules.appPauseRemainingMillis(sourcePackage) > 0 || appRules.isVisitPaused(sourcePackage) -> SelectionDiagnostics.record(SelectionDiagnostics.Result.APP_PAUSED)
             }
         }
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED)
+            telegramCopyAssistant.copiedSelection.onLongPress(event.windowId, event.eventTime)
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) telegramCopyAssistant.onSourceTextChange(event)
         if (copyMenuEnabled()) {
             telegramCopyAssistant.onEvent(event)
             if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
@@ -195,8 +213,24 @@ class SelectionAccessibilityService : AccessibilityService() {
                 }
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                if (event.windowId == lastSelection?.windowId || event.windowId == pending?.key?.windowId) {
+                val candidate = pending
+                val tracked = candidate?.key ?: lastSelection ?: return
+                if (tracked.windowId != event.windowId) return
+                // A chat list can move while its old Copy toolbar remains visible. The editor
+                // itself can also scroll just to reveal the selected word, so keep that path.
+                val listMoved = (candidate != null || selectionPrimedOnly) && listScrolledPastSelection(event, tracked, candidate)
+                if (candidate != null && !listMoved) {
+                    candidate.scrolledAt = event.eventTime
+                    handler.removeCallbacks(showPending)
+                    handler.postDelayed(showPending, SELECTION_DELAY_MS)
+                } else {
+                    // The first range event can arrive long after the long-click hint and scroll.
+                    val suppressRepeat = !selectionPrimedOnly || listMoved
                     clearSelection()
+                    if (suppressRepeat) {
+                        lastSelection = tracked
+                        scrollDismissedAt = event.eventTime
+                    }
                 }
             }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
@@ -207,6 +241,13 @@ class SelectionAccessibilityService : AccessibilityService() {
                 val sourcePackage = event.packageName?.toString()
                 if (overlay != null && selected != null && sourcePackage != null && sourcePackage != packageName &&
                     sourcePackage == selected.key.packageName && nativeSelectionEnabled(sourcePackage)) {
+                    if (overlay?.isReviewingSelection == true && event.windowId == selected.key.windowId &&
+                        event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT != 0) {
+                        val changed = event.source
+                        try {
+                            if (changed == selected.source) return clearSelection()
+                        } finally { changed?.let(::recycleNode) }
+                    }
                     dismissIfWindowChanged()
                 }
             }
@@ -214,14 +255,33 @@ class SelectionAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun listScrolledPastSelection(event: AccessibilityEvent, selected: SelectionKey, candidate: PendingSelection?): Boolean {
+        val source = event.source ?: return false
+        try {
+            if (source.windowId != selected.windowId || source.hashCode() == selected.nodeId || !source.isScrollable) return false
+            if (candidate == null) return true
+            // Android can pan an ancestor back toward the clipped edge of a newly selected field.
+            // Preserve the normal range/toolbar checks when the direction is unknown or reveals it.
+            if (Build.VERSION.SDK_INT < 28 || candidate.requestedSelection) return false
+            val viewport = Rect().also(source::getBoundsInScreen)
+            val field = Rect().also(candidate.source::getBoundsInScreen)
+            return when {
+                event.scrollDeltaY > 0 -> field.bottom < viewport.bottom
+                event.scrollDeltaY < -1 -> field.top > viewport.top
+                else -> false
+            }
+        } finally { recycleNode(source) }
+    }
+
     private fun openAssistedCopy(startedUptime: Long, startedWall: Long, finishedWall: Long, action: HaloAction,
-        hostWindowId: Int, sourcePackage: String, menuBounds: Rect?) {
-        if (!screenAvailable() || !copyMenuEnabled() || !appRules.allowsButton(sourcePackage, true)) return
-        clipboardHaloOverlay.show(startedUptime, startedWall, finishedWall, action, hostWindowId, sourcePackage, menuBounds)
+        source: AssistedCopySource, menuBounds: Rect?) {
+        if (!screenAvailable() || !copyMenuEnabled() || !appRules.hasMenuConsent(source.packageName) ||
+            !appRules.allowsButton(source.packageName, true)) return
+        clipboardHaloOverlay.show(startedUptime, startedWall, finishedWall, action, source, menuBounds)
     }
 
     private fun copyMenuEnabled(): Boolean = !appRules.isPaused() &&
-        (settings.getBoolean(TelegramCopyPolicy.SETTING, false) || settings.getBoolean(TelegramCopyPolicy.STANDARD_MENU_SETTING, false))
+        (settings.getBoolean(TelegramCopyPolicy.SETTING, false) || appRules.hasStandardMenuConsent())
 
     private fun observeCopyWindows(event: AccessibilityEvent) {
         val now = SystemClock.uptimeMillis()
@@ -325,11 +385,24 @@ class SelectionAccessibilityService : AccessibilityService() {
                 source.textSelectionStart, source.textSelectionEnd)
             val sourcePackage = source.packageName?.toString() ?: return clearSelection()
             val text = source.text ?: return rejectSelection(SelectionDiagnostics.Result.NO_TEXT)
+            if (copiedSelectionEnded && source == overlaySelection?.source &&
+                source.textSelectionStart == source.textSelectionEnd &&
+                overlay?.let { selectionStillValid(it.selectedText) } == true) return
             val range = sourceRange(source, text.length, event.fromIndex, event.toIndex)
-                ?: return rejectSelection(rangeFailure(source, event.fromIndex, event.toIndex))
+            if (telegramCopyAssistant.copiedSelection.observe(source.windowId, source.hashCode(), range,
+                    source.textSelectionStart >= 0 && source.textSelectionEnd >= 0, event.eventTime)) return
+            if (range == null) return rejectSelection(rangeFailure(source, event.fromIndex, event.toIndex))
             val key = SelectionKey(sourcePackage, source.windowId, source.hashCode(), range)
             // Keep a dismissed selection dismissed until it changes; retain no selected text here.
-            if (!selectionPrimedOnly && (key == lastSelection || key == pending?.key)) return
+            val newPressAfterScroll = initial && scrollDismissedAt?.let { event.eventTime > it } == true
+            val reselected = initial && key == lastSelection && userDismissedAt?.let { event.eventTime > it } == true &&
+                source.windowId == event.windowId && sourcePackage == event.packageName?.toString() &&
+                TelegramCopyPolicy.isRecentEvent(event.eventTime, SystemClock.uptimeMillis()) &&
+                SelectionPolicy.range(text.length, source.textSelectionStart, source.textSelectionEnd) == range
+            if (!selectionPrimedOnly && !newPressAfterScroll && !reselected &&
+                (key == lastSelection || key == pending?.key)) return
+            scrollDismissedAt = null
+            userDismissedAt = null
             selectionPrimedOnly = initial
             val previous = pending?.key ?: lastSelection
             val firstSelection = initial || previous == null || previous.packageName != key.packageName ||
@@ -347,6 +420,7 @@ class SelectionAccessibilityService : AccessibilityService() {
                 @Suppress("DEPRECATION")
                 val retained = AccessibilityNodeInfo.obtain(source)
                 overlaySelection = PendingSelection(retained, key)
+                claimedSelectionMenuId = null
                 lastSelection = key
                 // Refinement replaces the text, not the window, page or first-touch anchor.
                 deferredSelectionAction = null
@@ -354,6 +428,8 @@ class SelectionAccessibilityService : AccessibilityService() {
                 handler.removeCallbacks(sourceTimeout)
                 handler.removeCallbacks(copyTimeout)
                 holdingCopiedText = false
+                copiedSelectionEnded = false
+                if (shown.isReviewingSelection) shown.hideInlinePanel()
                 shown.beginInteractionSession()
                 shown.selectedText = selectedText
                 updateSelectionWindow()
@@ -362,17 +438,26 @@ class SelectionAccessibilityService : AccessibilityService() {
             }
             cancelPending()
             hideOverlay()
-            // A long-click hint alone must leave menu-only compatibility available.
-            if (initial && appRules.triggerMode(sourcePackage) != AppRulesStore.TriggerMode.BUTTON) {
+            // Some WeChat controls publish a live selection on long-click and never send
+            // a second selection event. A message label or event indices alone do not count.
+            val buttonMode = appRules.triggerMode(sourcePackage) == AppRulesStore.TriggerMode.BUTTON
+            val wechatRange = initial && !buttonMode && sourcePackage == TelegramCopyPolicy.WECHAT_PACKAGE &&
+                event.packageName?.toString() == sourcePackage && event.windowId == source.windowId &&
+                SelectionPolicy.range(text.length, source.textSelectionStart, source.textSelectionEnd) == range
+            if (initial && !wechatRange && !reselected && !buttonMode) {
                 lastSelection = key
                 SelectionDiagnostics.record(SelectionDiagnostics.Result.LONG_PRESS_ONLY)
                 return
             }
             lastSelection = null
-            pending = PendingSelection(source, key)
+            pending = PendingSelection(source, key, requestedSelection = event.action == AccessibilityNodeInfo.ACTION_SET_SELECTION,
+                requireLiveRange = wechatRange || reselected)
             SelectionDiagnostics.record(SelectionDiagnostics.Result.RECEIVED)
             keepSource = true
-            handler.postDelayed(showPending, SELECTION_DELAY_MS)
+            // The toolbar may only appear on finger-up. Let a verified menu take over immediately
+            // for silent handle changes. A real range event replaces this fallback at normal speed.
+            val waitForMenu = wechatRange && appRules.hasMenuConsent(sourcePackage)
+            handler.postDelayed(showPending, if (waitForMenu) LONG_PRESS_FALLBACK_MS else SELECTION_DELAY_MS)
         } catch (_: IllegalStateException) {
             rejectSelection(SelectionDiagnostics.Result.STALE)
         } catch (_: SecurityException) {
@@ -421,6 +506,10 @@ class SelectionAccessibilityService : AccessibilityService() {
                 return
             }
             val text = source.text ?: return rejectSelection(SelectionDiagnostics.Result.NO_TEXT)
+            if (candidate.requireLiveRange &&
+                SelectionPolicy.range(text.length, source.textSelectionStart, source.textSelectionEnd) != candidate.key.range) {
+                return rejectSelection(SelectionDiagnostics.Result.STALE)
+            }
             val range = sourceRange(source, text.length, candidate.key.range.start, candidate.key.range.end)
                 ?: return rejectSelection(rangeFailure(source, candidate.key.range.start, candidate.key.range.end))
             if (range != candidate.key.range) {
@@ -432,6 +521,18 @@ class SelectionAccessibilityService : AccessibilityService() {
                 handler.postDelayed(showPending, SELECTION_DELAY_MS)
                 return
             }
+            candidate.scrolledAt?.let { scrolled ->
+                val liveRange = SelectionPolicy.range(text.length, source.textSelectionStart, source.textSelectionEnd)
+                if (liveRange != range || !candidate.requestedSelection &&
+                    HaloSafeArea.selectionToolbarWindowId(this, candidate.key.windowId) == null) {
+                    lastSelection = candidate.key
+                    selectionPrimedOnly = false
+                    scrollDismissedAt = scrolled
+                    return
+                }
+            }
+            // The toolbar may already exist while its window notification is still queued.
+            if (candidate.requireLiveRange && telegramCopyAssistant.showMenuForLongPress(candidate.key.windowId)) return
             val selectedText = SelectionPolicy.selectedText(text, range) ?: return rejectSelection(SelectionDiagnostics.Result.NO_TEXT)
             val protectedAreas = selectionAreas(source, range)
             val bounds = Rect().apply { protectedAreas.forEach(::union) }
@@ -523,13 +624,28 @@ class SelectionAccessibilityService : AccessibilityService() {
 
     private fun dismissIfWindowChanged() {
         val tracked = pending?.key ?: lastSelection ?: return
-        when (SourceWindowState.read(this, tracked.windowId)) {
+        if (overlay?.isReviewingSelection == true && !withSourceWindows { reviewSourceActive(tracked, it) }) {
+            clearSelection()
+            return
+        }
+        val state = SourceWindowState.read(this, tracked.windowId)
+        if (state != SourceWindowState.State.PRESENT && overlaySelection?.key == tracked &&
+            withSourceWindows { SourceWindowState.isForegroundMenu(it, claimedSelectionMenuId, tracked.packageName) }) {
+            // Focusing the host's own popup can remove its parent from the interactive window list.
+            val action = deferredSelectionAction
+            if (action != null) overlay?.let { performSelectionAction(it, action) }
+            else {
+                selectionObscured = false
+                handler.removeCallbacks(sourceTimeout)
+            }
+            return
+        }
+        when (state) {
             SourceWindowState.State.PRESENT -> {
                 val resumed = selectionObscured
                 handler.removeCallbacks(sourceTimeout)
                 selectionObscured = false
                 HaloSafeArea.selectionToolbarWindowId(this, tracked.windowId)?.let { selectionToolbarWindowId = it }
-                overlay?.showOperationStatus(null)
                 updateSelectionWindow()
                 if (resumed && pending != null) {
                     handler.removeCallbacks(showPending)
@@ -541,7 +657,6 @@ class SelectionAccessibilityService : AccessibilityService() {
             }
             SourceWindowState.State.OBSCURED -> if (!selectionObscured) {
                 selectionObscured = true
-                overlay?.showOperationStatus(getString(R.string.operation_waiting_source))
                 handler.postDelayed(sourceTimeout, 30_000)
             }
             SourceWindowState.State.REPLACED -> {
@@ -554,13 +669,34 @@ class SelectionAccessibilityService : AccessibilityService() {
     private fun updateSelectionWindow() {
         val selected = overlaySelection ?: return
         val window = overlayWindow ?: return
+        if (copiedSelectionEnded) return
         handler.removeCallbacks(resumeSelection)
         val toolbar = HaloSafeArea.selectionToolbarWindowId(this, selected.key.windowId)
-        if (toolbar != null) selectionToolbarWindowId = toolbar
-        if (selectionToolbarWindowId != null) window.updateSelectionMenu(toolbar != null)
         val source = selected.source
         try {
-            if (source.refresh() && safeSource(source)) window.updateProtectedAreas(selectionAreas(source, selected.key.range))
+            val readable = source.refresh() && safeSource(source)
+            fun exactSelection(): Boolean {
+                if (!readable || source.windowId != selected.key.windowId ||
+                    source.packageName?.toString() != selected.key.packageName) return false
+                val current = source.text ?: return false
+                return SelectionPolicy.range(current.length, source.textSelectionStart, source.textSelectionEnd) == selected.key.range &&
+                    SelectionPolicy.selectedText(current, selected.key.range) == overlay?.selectedText
+            }
+            if (toolbar != null) {
+                // Geometry follows replacement toolbars. Only the first toolbar confirmed for this
+                // exact selection can later stand in for a host which disappears from the window list.
+                selectionToolbarWindowId = toolbar
+                if (claimedSelectionMenuId == null && exactSelection()) claimedSelectionMenuId = toolbar
+                window.updateSelectionMenu(true)
+            } else if (selectionToolbarWindowId != null) {
+                // A chat popup can lose its labels without closing. Preserve visibility only,
+                // so a wheel hidden during a handle drag still waits for the menu to return.
+                val samePopup = selectionToolbarWindowId == claimedSelectionMenuId && exactSelection() && withSourceWindows {
+                    SourceWindowState.isForegroundMenu(it, claimedSelectionMenuId, selected.key.packageName, selected.key.windowId)
+                }
+                if (!samePopup) window.updateSelectionMenu(false)
+            }
+            if (readable) window.updateProtectedAreas(selectionAreas(source, selected.key.range))
         } catch (_: IllegalStateException) {
             clearSelection()
             return
@@ -572,43 +708,74 @@ class SelectionAccessibilityService : AccessibilityService() {
         if (toolbar != null || selectionToolbarWindowId == null) handler.postDelayed(resumeSelection, SELECTION_DELAY_MS)
     }
 
-    private fun sourceWindowVisible(id: Int): Boolean {
+    private inline fun <T> withSourceWindows(read: (List<AccessibilityWindowInfo>) -> T): T {
         val available = windows
-        return try { available.any { it.id == id } } finally {
+        return try { read(available) } finally {
             @Suppress("DEPRECATION")
             if (Build.VERSION.SDK_INT < 33) available.forEach { it.recycle() }
         }
     }
 
-    private fun selectionStillValid(text: String): Boolean {
-        if (!screenAvailable()) return false
-        val selection = overlaySelection ?: return lastSelection?.packageName == packageName
+    private fun sourceWindowVisible(id: Int): Boolean = withSourceWindows { available -> available.any { it.id == id } }
+
+    private enum class SelectionRead { CURRENT, RANGE_ONLY, MENU_ONLY, NODE_UNREADABLE, UNAVAILABLE, CHANGED }
+
+    private fun selectionStillValid(text: String): Boolean = selectionRead(text) == SelectionRead.CURRENT
+
+    private fun reviewSourceActive(key: SelectionKey, windows: List<AccessibilityWindowInfo>): Boolean =
+        windows.any { it.id == key.windowId && it.isFocused } ||
+            SourceWindowState.isForegroundMenu(windows, claimedSelectionMenuId, key.packageName, key.windowId)
+
+    private fun selectionRead(text: String, reviewed: Boolean = false): SelectionRead =
+        withSourceWindows { selectionRead(text, it, reviewed) }
+
+    private fun selectionRead(text: String, available: List<AccessibilityWindowInfo>, reviewed: Boolean): SelectionRead {
+        if (!screenAvailable()) return SelectionRead.CHANGED
+        val selection = overlaySelection ?: return if (lastSelection?.packageName == packageName) SelectionRead.CURRENT
+            else SelectionRead.CHANGED
+        val key = selection.key
+        val menuOnly = available.none { it.id == key.windowId }
+        if (menuOnly && !SourceWindowState.isForegroundMenu(available, claimedSelectionMenuId, key.packageName))
+            return SelectionRead.UNAVAILABLE
+        val unreadable = if (menuOnly) SelectionRead.MENU_ONLY else SelectionRead.NODE_UNREADABLE
         val source = selection.source
         return try {
-            sourceWindowVisible(selection.key.windowId) && source.refresh() && safeSource(source) &&
-                source.windowId == selection.key.windowId && source.packageName?.toString() == selection.key.packageName &&
-                source.text?.let { current ->
-                    sourceRange(source, current.length, selection.key.range.start, selection.key.range.end) == selection.key.range &&
-                        SelectionPolicy.selectedText(current, selection.key.range) == text
-                } == true
-        } catch (_: IllegalStateException) { false } catch (_: SecurityException) { false }
+            if (!source.refresh()) return unreadable
+            if (source.windowId != key.windowId || source.packageName?.toString() != key.packageName ||
+                source.isPassword || (Build.VERSION.SDK_INT >= 34 && source.isAccessibilityDataSensitive)) return SelectionRead.CHANGED
+            val start = source.textSelectionStart
+            val end = source.textSelectionEnd
+            // The original event's indices are not evidence that a reviewed fragment is still selected.
+            if (reviewed && (menuOnly || start < 0 || end < 0 || start == end || !reviewSourceActive(key, available)))
+                return SelectionRead.CHANGED
+            val keptCopy = !menuOnly && copiedSelectionEnded && start == end
+            if (!keptCopy && start >= 0 && end >= 0 &&
+                (minOf(start, end) != key.range.start || maxOf(start, end) != key.range.end)) return SelectionRead.CHANGED
+            if (!safeSource(source)) return unreadable
+            val current = source.text
+            if (current.isNullOrEmpty()) {
+                // Only the original visible node with the exact, still nonempty range can be reviewed.
+                if (!menuOnly && !keptCopy && start >= 0 && end >= 0 && start != end &&
+                    reviewSourceActive(key, available)) return SelectionRead.RANGE_ONLY
+                return unreadable
+            }
+            // A hidden host needs a freshly reported range, even for controls which normally
+            // publish their selection only in the event.
+            if (menuOnly && (start < 0 || end < 0)) return unreadable
+            val sameRange = sourceRange(source, current.length, key.range.start, key.range.end) == key.range || keptCopy
+            if (sameRange && SelectionPolicy.selectedText(current, key.range) == text) SelectionRead.CURRENT
+            else SelectionRead.CHANGED
+        } catch (_: IllegalStateException) { unreadable } catch (_: SecurityException) { SelectionRead.CHANGED }
     }
 
-    private fun performSelectionAction(view: RadialMenuView, action: HaloAction) {
+    private fun performSelectionAction(view: RadialMenuView, action: HaloAction, reviewed: Boolean = false) {
         if (overlay !== view || !screenAvailable()) return
         if (lastSelection?.packageName != packageName && !nativeSelectionEnabled(overlaySelection?.key?.packageName)) return
         val selection = overlaySelection
-        if (!selectionStillValid(view.selectedText)) {
-            if (selection != null && SourceWindowState.read(this, selection.key.windowId) == SourceWindowState.State.OBSCURED) {
-                deferredSelectionAction = action
-                dismissIfWindowChanged()
-                view.showOperationStatus(getString(R.string.operation_waiting_source))
-            } else clearSelection()
-            return
-        }
         val sourcePackage = selection?.key?.packageName
         val currentActions = appRules.actionsFor(sourcePackage, ActionStore(view.context).allActions())
         if (action !in currentActions) {
+            deferredSelectionAction = null
             if (currentActions.isEmpty()) {
                 Toast.makeText(view.context, R.string.no_actions, Toast.LENGTH_SHORT).show()
                 dismissCurrentSelection()
@@ -619,14 +786,74 @@ class SelectionAccessibilityService : AccessibilityService() {
             }
             return
         }
-        if (ActionExecutor.execute(view.context, action, view.selectedText, view::showActionError, sourcePackage)) {
+        val read = selectionRead(view.selectedText, reviewed)
+        val canReview = read == SelectionRead.RANGE_ONLY && selection != null && view.selectionTextKnown &&
+            IncomingText.isUsable(view.selectedText) &&
+            SourceWindowState.read(this, selection.key.windowId) == SourceWindowState.State.PRESENT
+        if (read != SelectionRead.CURRENT && !(reviewed && canReview)) {
+            val menuId = claimedSelectionMenuId
+            if (!reviewed && (read == SelectionRead.MENU_ONLY || read == SelectionRead.NODE_UNREADABLE || canReview) &&
+                menuId != null && selection != null &&
+                telegramCopyAssistant.performFromVerifiedNativeMenu(selection.key.windowId, menuId, selection.key.packageName, action, view,
+                    requireNativeMatch = read != SelectionRead.MENU_ONLY)) return
+            if (canReview) {
+                deferredSelectionAction = null
+                SelectionDiagnostics.trace(SelectionDiagnostics.Trace.NATIVE_REVIEW_OFFERED)
+                view.showSelectionReview(action, onConfirm = {
+                    if (overlaySelection === selection) performSelectionAction(view, action, reviewed = true)
+                }, onCancel = ::dismissCurrentSelection)
+                return
+            }
+            if (!reviewed && read != SelectionRead.CHANGED && selection != null && (read == SelectionRead.MENU_ONLY ||
+                    SourceWindowState.read(this, selection.key.windowId) == SourceWindowState.State.OBSCURED)) {
+                deferredSelectionAction = action
+                overlayWindow?.releaseInteractionSurface()
+                if (!selectionObscured) {
+                    selectionObscured = true
+                    handler.postDelayed(sourceTimeout, 30_000)
+                }
+            } else {
+                SelectionDiagnostics.trace(SelectionDiagnostics.Trace.NATIVE_SELECTION_LOST)
+                Toast.makeText(view.context, R.string.selection_unavailable_on_tap, Toast.LENGTH_SHORT).show()
+                clearSelection()
+            }
+            return
+        }
+        deferredSelectionAction = null
+        selectionObscured = false
+        handler.removeCallbacks(sourceTimeout)
+        val hasMenu = selection != null && (selectionToolbarWindowId != null ||
+            HaloSafeArea.selectionToolbarWindowId(this, selection.key.windowId) != null)
+        val copiedByMenu = !reviewed && hasMenu && action.type == ActionType.COPY &&
+            telegramCopyAssistant.copyNativeSelectionFromMenu(selection.key.windowId, selection.key.packageName,
+                selection.key.nodeId, selection.key.range)
+        if (copiedByMenu || ActionExecutor.execute(view.context, action, view.selectedText, view::showActionError, sourcePackage)) {
+            if (!copiedByMenu && selection != null && action.type == ActionType.COPY) {
+                telegramCopyAssistant.copiedSelection.remember(selection.key.windowId, claimedSelectionMenuId,
+                    selection.key.nodeId, selection.key.range)
+            }
+            val ended = copiedByMenu || hasMenu && clearSourceSelection(selection, view.selectedText)
             if (HaloAppearance.keepAfterCopy(this, action)) {
+                copiedSelectionEnded = copiedSelectionEnded || ended
                 view.beginInteractionSession()
                 view.showActionFeedback(R.string.action_copied)
                 if (!holdingCopiedText) handler.postDelayed(copyTimeout, HaloAppearance.COPY_SESSION_MS)
                 holdingCopiedText = true
-            } else dismissCurrentSelection()
+            } else if (action.type == ActionType.COPY && selection != null) clearSelection() else dismissCurrentSelection()
         } else view.beginInteractionSession()
+    }
+
+    private fun clearSourceSelection(selection: PendingSelection, text: String): Boolean {
+        if (selection.key.packageName == TelegramCopyPolicy.WECHAT_PACKAGE ||
+            selection.source.packageName?.toString() == TelegramCopyPolicy.WECHAT_PACKAGE) return false
+        if (!selectionStillValid(text)) return false
+        val source = selection.source
+        return try {
+            val range = SelectionPolicy.range(source.text?.length ?: return false, source.textSelectionStart, source.textSelectionEnd)
+            // Omitting both indices asks the original control to clear its selection.
+            range == selection.key.range && source.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_SELECTION } &&
+                source.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION)
+        } catch (_: IllegalStateException) { false } catch (_: SecurityException) { false }
     }
 
     private fun activeApplicationWindowId(): Int? {
@@ -651,13 +878,16 @@ class SelectionAccessibilityService : AccessibilityService() {
             selectedText = text
             setActions(actions)
             onActionSelected = { action -> if (isShown) performSelectionAction(this, action) }
-            onDismiss = { dismissCurrentSelection() }
+            onDismiss = {
+                userDismissedAt = SystemClock.uptimeMillis()
+                dismissCurrentSelection()
+            }
         }
         SourceAppControls.bind(view, sourcePackage, sourceWindowId, ::dismissCurrentSelection)
         val window = SelectionHaloWindow(actionContext, windowManager, availableScreenBounds(), sourceBounds, view, 0f,
             onOutsideTouch = {
                 handler.postDelayed(resumeSelection, SELECTION_DELAY_MS)
-            }, keyboardBounds = keyboardBounds())
+            }, keyboardBounds = keyboardBounds(), allowCompactPlacement = TelegramCopyPolicy.isChatApp(sourcePackage))
         window.updateProtectedAreas(protectedAreas)
         val toolbar = sourceWindowId?.let { HaloSafeArea.selectionToolbarWindowId(this, it) }
         if (toolbar != null) selectionToolbarWindowId = toolbar
@@ -765,6 +995,7 @@ class SelectionAccessibilityService : AccessibilityService() {
             !getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
     private fun dismissCurrentSelection() {
+        if (holdingCopiedText) return clearSelection()
         cancelPending()
         hideOverlay()
     }
@@ -777,6 +1008,8 @@ class SelectionAccessibilityService : AccessibilityService() {
 
     private fun hideOverlay() {
         holdingCopiedText = false
+        copiedSelectionEnded = false
+        claimedSelectionMenuId = null
         handler.removeCallbacks(copyTimeout)
         handler.removeCallbacks(sourceTimeout)
         handler.removeCallbacks(resumeSelection)
@@ -809,6 +1042,8 @@ class SelectionAccessibilityService : AccessibilityService() {
         lastSelection = null
         selectionToolbarWindowId = null
         selectionPrimedOnly = false
+        scrollDismissedAt = null
+        userDismissedAt = null
     }
 
     private fun rejectSelection(result: SelectionDiagnostics.Result) {
@@ -896,5 +1131,6 @@ class SelectionAccessibilityService : AccessibilityService() {
         private const val AUTO_POPUP_KEY = "auto_popup_enabled"
         private const val CONSENT_KEY = "accessibility_consent"
         private const val SELECTION_DELAY_MS = 250L
+        private const val LONG_PRESS_FALLBACK_MS = 1_000L
     }
 }

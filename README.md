@@ -118,12 +118,12 @@ ActionHalo has **two ways to open the wheel**, and they are easy to confuse if d
 
 Once the wheel is already visible, there are **two mouse interactions to execute an action**:
 
-1. **Release, then click**: let the wheel pop up, then click the slice you want.
+1. **Release, then click**: press and release on the same visible slice. Clicking the center or the empty space outside the ring does not run an action.
 2. **Release, press, drag, then release**: let the wheel pop up, press down again right away, drag into the target slice, then release to fire it.
 
-The second execution style is the signature interaction: as soon as the wheel appears, you can go straight into a weapon-wheel-like press-drag-release motion instead of pausing to click a slice.
+While dragging, check the action name in the center before releasing. To cancel, move back to the center and release. Right-clicking, middle-clicking or Control-clicking also closes the wheel. Resting two fingers on the trackpad keeps the wheel open until you start scrolling.
 
-When opened with the manual hotkey, the wheel also supports **arrow keys or Tab / Shift+Tab** to move between available actions, **Enter or Space** to execute, and **Esc** to close. Page controls work the same way. The wheel exposes action names, availability, and press actions to VoiceOver. Mouse-triggered wheels keep their existing focus behavior.
+When opened with the manual hotkey, the wheel supports **arrow keys or Tab / Shift+Tab** to move between available actions and page controls, **Enter or Space** to execute, and **Esc** to close. If you change the selection with the keyboard while holding the mouse button, releasing the button won't run the previous action. The wheel exposes action names, availability, and press actions to VoiceOver. Mouse-triggered wheels keep their existing focus behavior.
 
 If you need to debug why the wheel did or did not appear, see the dedicated [Diagnostics Guide](./DIAGNOSTICS.md).
 
@@ -133,7 +133,7 @@ ActionHalo does not simply fire on every mouse drag. The current trigger pipelin
 
 1. A gesture must first look like an actual text-selection drag. Very short movements are treated as normal clicks instead of selection triggers.
 2. ActionHalo suppresses obvious non-text scenarios before trying to acquire text:
-   - file drags detected through the drag pasteboard
+   - system drag-and-drop gestures that put a file, link, or selected text on the drag pasteboard
    - frontmost file-management or self contexts such as Finder, Dock, Desktop, and ActionHalo itself
    - known screenshot tools
    - window drags, detected by checking whether the frontmost window frame actually moved during the gesture

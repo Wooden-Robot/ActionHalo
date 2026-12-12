@@ -22,9 +22,24 @@ class DiagnosticAdviceTest {
         assertEquals(DiagnosticAdvice.Action.RULES, advice(result = SelectionDiagnostics.Result.APP_PAUSED).action)
         assertEquals(R.string.advice_filtered_title, advice(result = SelectionDiagnostics.Result.FILTERED).title)
         assertEquals(R.string.advice_long_press_title, advice(result = SelectionDiagnostics.Result.LONG_PRESS_ONLY).title)
+        assertEquals(DiagnosticAdvice.Action.TRIGGERS, advice(result = SelectionDiagnostics.Result.LONG_PRESS_ONLY).action)
         assertEquals(DiagnosticAdvice.Action.ACTIONS, advice(hasActions = false).action)
         assertEquals("A source-specific empty list must lead to app rules", DiagnosticAdvice.Action.RULES,
             advice(result = SelectionDiagnostics.Result.NO_ACTIONS, hasActions = true).action)
+    }
+
+    @Test fun sensitiveClipExplainsWhyTheCopiedTextCannotBeUsedForAnotherAction() {
+        val blocked = advice(stage = TelegramCopyDiagnostics.Stage.CLIP_SENSITIVE, latest = true)
+        assertEquals(R.string.clipboard_sensitive_title, blocked.title)
+        assertEquals(R.string.clipboard_sensitive, blocked.body)
+    }
+
+    @Test fun aVisibleWheelIsNotSuccessWhenWechatNeedsHelpGettingTheText() {
+        val unavailable = advice(stage = TelegramCopyDiagnostics.Stage.MANUAL_REQUIRED, latest = true)
+        assertEquals(R.string.advice_source_title, unavailable.title)
+        val off = advice(stage = TelegramCopyDiagnostics.Stage.WECHAT_READ_OFF, latest = true)
+        assertEquals(R.string.wechat_read_off_title, off.title)
+        assertEquals(DiagnosticAdvice.Action.WECHAT, off.action)
     }
 
     @Test fun staleCopyFailureDoesNotOverrideANewerNativeSelection() {

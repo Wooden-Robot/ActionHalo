@@ -23,6 +23,7 @@ import android.view.accessibility.AccessibilityManager
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
@@ -75,11 +76,11 @@ class MainActivity : Activity() {
     private var recoveryButton: Button? = null
     private var appRulesSummary: Button? = null
     private var actionQuery = ""
-    private var actionSearch: EditText? = null
     private var adviceTitle: TextView? = null
     private var adviceBody: TextView? = null
     private var adviceAction: Button? = null
     private var pauseButton: Button? = null
+    private var resumeButton: Button? = null
     private var editorDialog: AlertDialog? = null
     private var editorDraft: (() -> Bundle)? = null
     private lateinit var undoButton: Button
@@ -183,6 +184,10 @@ class MainActivity : Activity() {
         statusCard.addView(autoSwitch)
         autoStatus = HaloUi.label(this, "", 14f, HaloUi.secondary)
         statusCard.addView(autoStatus)
+        // Keep a late tap on Resume from invoking an unrelated recovery action when the timer expires.
+        resumeButton = HaloUi.button(this, getString(R.string.pause_resume)).apply {
+            setOnClickListener { AppRulesStore(this@MainActivity).resume() }
+        }.also { statusCard.addView(it, LinearLayout.LayoutParams(-1, -2)) }
         recoveryButton = HaloUi.button(this, "").also { statusCard.addView(it, LinearLayout.LayoutParams(-1, -2)) }
         val daily = LinearLayout(this)
         listOf(Page.ACTIONS, Page.APPEARANCE).forEach { destination ->
@@ -194,13 +199,13 @@ class MainActivity : Activity() {
         appRulesSummary = HaloUi.button(this, "").apply {
             setOnClickListener { AppRulesSettings(this@MainActivity).showProfiles() }
         }.also { statusCard.addView(it, LinearLayout.LayoutParams(-1, -2)) }
+        addWechatShortcut(statusCard)
         pauseButton = HaloUi.button(this, getString(R.string.pause_ten_minutes)).apply {
             setOnClickListener {
-                val rules = AppRulesStore(this@MainActivity)
-                if (rules.isPaused()) rules.resume() else rules.pauseFor(AppRulesStore.TEN_MINUTES)
-                updateMode()
+                AppRulesStore(this@MainActivity).pauseFor(AppRulesStore.TEN_MINUTES)
             }
         }.also { statusCard.addView(it, LinearLayout.LayoutParams(-1, -2)) }
+        AppRulesSettings(this).watchPauseCountdown(statusCard, ::updateMode)
         statusCard.addView(HaloUi.button(this, getString(R.string.clipboard_use_text)).apply {
             setOnClickListener { startActivity(ClipboardHaloActivity.requestIntent(this@MainActivity)) }
         }, LinearLayout.LayoutParams(-1, -2))
@@ -267,9 +272,18 @@ class MainActivity : Activity() {
 
     }
 
+    private fun addWechatShortcut(parent: LinearLayout) {
+        parent.addView(HaloUi.button(this, getString(R.string.wechat_selection_settings)).apply {
+            tag = "wechat_selection_settings"
+            setOnClickListener { AppRulesSettings(this@MainActivity).showWechatProfile() }
+        }, LinearLayout.LayoutParams(-1, -2))
+    }
+
     private fun buildTriggers(content: LinearLayout) {
         content.addSection(R.string.access_title)
         val access = card()
+        addWechatShortcut(access)
+        access.addSpace(12)
         access.addView(HaloUi.label(this, getString(R.string.manual_title), 17f, bold = true))
         access.addSpace(8)
         access.addView(HaloUi.label(this, getString(R.string.manual_body), 14f, HaloUi.secondary))
@@ -312,8 +326,7 @@ class MainActivity : Activity() {
             textSize = 16f
             minHeight = dp(48)
             setOnCheckedChangeListener { _, enabled ->
-                if (!updatingMode) changeMenuMode(enabled, TelegramCopyPolicy.STANDARD_MENU_SETTING,
-                    R.string.standard_menu_consent_title, R.string.standard_menu_consent_body)
+                if (!updatingMode) changeStandardMenuMode(enabled)
             }
         }
         clipboard.addView(standardMenuSwitch, LinearLayout.LayoutParams(-1, -2))
@@ -418,11 +431,20 @@ class MainActivity : Activity() {
         })
         content.addView(advanced)
         content.addSection(R.string.actions_title)
-        actionSearch = EditText(this).apply {
+        fun actionHelp() = getString(if (actionQuery.isBlank()) R.string.actions_body else R.string.actions_filtered_body)
+        val help = HaloUi.label(this, actionHelp(), 13f, HaloUi.secondary)
+        val clearSearch = ImageButton(this, null, android.R.attr.actionButtonStyle).apply {
+            setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
+            imageTintList = ColorStateList.valueOf(HaloUi.secondary)
+            contentDescription = getString(R.string.action_search_clear)
+            visibility = if (actionQuery.isEmpty()) View.GONE else View.VISIBLE
+        }
+        val search = EditText(this).apply {
             tag = "action_search"
             hint = getString(R.string.action_search_hint)
             contentDescription = hint
             setSingleLine()
+            minHeight = dp(48)
             setTextColor(HaloUi.text)
             setHintTextColor(HaloUi.secondary)
             setText(actionQuery)
@@ -431,11 +453,22 @@ class MainActivity : Activity() {
                 override fun afterTextChanged(s: android.text.Editable?) = Unit
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                     actionQuery = s?.toString().orEmpty()
+                    clearSearch.visibility = if (actionQuery.isEmpty()) View.GONE else View.VISIBLE
+                    help.text = actionHelp()
                     if (::actionList.isInitialized) renderActions()
                 }
             })
-        }.also { content.addView(it) }
-        content.addView(HaloUi.label(this, getString(R.string.actions_body), 13f, HaloUi.secondary))
+        }
+        clearSearch.setOnClickListener {
+            search.requestFocus()
+            search.text.clear()
+        }
+        content.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(search, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(clearSearch, LinearLayout.LayoutParams(dp(48), dp(48)))
+        })
+        content.addView(help)
         content.addSpace(12)
         actionList = card()
         scroll.setOnDragListener { _, event -> handleActionDrag(event) }
@@ -524,11 +557,19 @@ class MainActivity : Activity() {
         val telegramCopyEnabled = settings.getBoolean("telegram_copy_popup_enabled", false)
         val standardMenuEnabled = settings.getBoolean(TelegramCopyPolicy.STANDARD_MENU_SETTING, false)
         val rules = AppRulesStore(this)
+        val wechatMenuEnabled = rules.wechatMenuEnabled() &&
+            rules.triggerMode(TelegramCopyPolicy.WECHAT_PACKAGE) != AppRulesStore.TriggerMode.OFF
         val hasAppRules = settings.getBoolean("accessibility_consent", false) && rules.hasActiveTriggers()
-        val needsAccessibility = enabled || telegramCopyEnabled || standardMenuEnabled || hasAppRules
-        val paused = rules.isPaused()
-        appRulesSummary?.text = getString(R.string.home_app_rules_summary, getString(R.string.app_rules_hub_title), AppRulesSettings.disabledSummary(this))
-        pauseButton?.setText(if (paused) R.string.pause_resume else R.string.pause_ten_minutes)
+        val needsAccessibility = enabled || telegramCopyEnabled || standardMenuEnabled || wechatMenuEnabled || hasAppRules
+        val remaining = rules.pauseRemainingMillis()
+        val paused = remaining > 0L
+        appRulesSummary?.let { button ->
+            val title = getString(R.string.app_rules_hub_title)
+            val summary = AppRulesSettings.triggerSummary(this, rules.configuredProfiles().values)
+            button.text = if (summary.isEmpty()) title else getString(R.string.home_app_rules_summary, title, summary)
+        }
+        pauseButton?.visibility = if (paused) View.GONE else View.VISIBLE
+        resumeButton?.visibility = if (paused) View.VISIBLE else View.GONE
         val connected = SelectionAccessibilityService.isConnected()
         val health = AccessibilityHealthDiagnostics.snapshot(this, connected)
         val hasAccessibility = health.configured ?: health.managerListed ?: connected
@@ -538,16 +579,14 @@ class MainActivity : Activity() {
         if (::standardMenuSwitch.isInitialized) standardMenuSwitch.isChecked = standardMenuEnabled
         updatingMode = false
         recoveryButton?.apply {
-            visibility = if (paused || !needsAccessibility || !hasAccessibility || !connected) View.VISIBLE else View.GONE
+            visibility = if (!paused && (!needsAccessibility || !hasAccessibility || !connected)) View.VISIBLE else View.GONE
             text = getString(when {
-                paused -> R.string.pause_resume
                 !needsAccessibility -> R.string.home_enable
                 !hasAccessibility -> R.string.home_authorize
                 else -> R.string.home_reconnect
             })
             setOnClickListener {
                 when {
-                    paused -> { rules.resume(); updateMode() }
                     !needsAccessibility -> changeAutomaticMode(true)
                     !hasAccessibility -> openAccessibilitySettings()
                     else -> AlertDialog.Builder(this@MainActivity).setTitle(R.string.home_reconnect)
@@ -565,11 +604,12 @@ class MainActivity : Activity() {
             !connected -> R.string.auto_disconnected
             !enabled && hasAppRules -> R.string.app_rules_active
             !enabled && standardMenuEnabled -> R.string.standard_menu_ready
+            !enabled && wechatMenuEnabled -> R.string.wechat_menu_ready
             !enabled -> R.string.telegram_copy_popup_ready
             else -> R.string.auto_connected
         })
         if (::autoStatus.isInitialized && paused) autoStatus.text = getString(R.string.pause_remaining,
-            (rules.pauseRemainingMillis() + 59_999) / 60_000)
+            (remaining + 59_999) / 60_000)
         if (::telegramCopyStatus.isInitialized) telegramCopyStatus.setText(when {
             !telegramCopyEnabled -> R.string.telegram_copy_popup_off
             !hasAccessibility -> R.string.auto_waiting
@@ -577,9 +617,10 @@ class MainActivity : Activity() {
             else -> R.string.telegram_copy_popup_ready
         })
         if (::standardMenuStatus.isInitialized) standardMenuStatus.setText(when {
-            !standardMenuEnabled -> R.string.standard_menu_off
+            !standardMenuEnabled && !wechatMenuEnabled -> R.string.standard_menu_off
             !hasAccessibility -> R.string.auto_waiting
             !connected -> R.string.auto_disconnected
+            !standardMenuEnabled -> R.string.wechat_menu_ready
             else -> R.string.standard_menu_ready
         })
         adviceTitle?.let {
@@ -595,6 +636,7 @@ class MainActivity : Activity() {
                         DiagnosticAdvice.Action.AUTHORIZE -> openAccessibilitySettings()
                         DiagnosticAdvice.Action.BACKGROUND -> showBackgroundHelp()
                         DiagnosticAdvice.Action.RULES -> AppRulesSettings(this@MainActivity).showProfiles()
+                        DiagnosticAdvice.Action.WECHAT -> AppRulesSettings(this@MainActivity).showWechatProfile()
                         DiagnosticAdvice.Action.ACTIONS -> openPage(Page.ACTIONS)
                         DiagnosticAdvice.Action.TRIGGERS -> openPage(Page.TRIGGERS)
                         DiagnosticAdvice.Action.RESUME -> { rules.resume(); updateMode() }
@@ -705,14 +747,23 @@ class MainActivity : Activity() {
             R.string.telegram_copy_consent_title, R.string.telegram_copy_consent_body)
     }
 
-    private fun changeMenuMode(enabled: Boolean, key: String, title: Int, body: Int) {
+    internal fun onAppRuleSaved(wechatMenuGranted: Boolean) {
+        updateMode()
+        if (wechatMenuGranted && !accessibilityEnabled()) openAccessibilitySettings()
+    }
+
+    private fun changeStandardMenuMode(enabled: Boolean): AlertDialog? =
+        changeMenuMode(enabled, TelegramCopyPolicy.STANDARD_MENU_SETTING,
+            R.string.standard_menu_consent_title, R.string.standard_menu_consent_body)
+
+    private fun changeMenuMode(enabled: Boolean, key: String, title: Int, body: Int): AlertDialog? {
         if (!enabled) {
             settings.edit().putBoolean(key, false).apply()
             updateMode()
-            return
+            return null
         }
         updateMode()
-        AlertDialog.Builder(this)
+        return AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(body)
             .setNegativeButton(R.string.cancel, null)
@@ -810,7 +861,7 @@ class MainActivity : Activity() {
             val row = android.widget.RelativeLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 tag = action.id
-                setOnLongClickListener { startActionDrag(this) }
+                setOnLongClickListener { onActionLongPress(this) }
             }
             val toggle = Switch(this).apply {
                 id = View.generateViewId()
@@ -825,7 +876,7 @@ class MainActivity : Activity() {
                 textSize = 15f
                 minHeight = dp(56)
                 isChecked = action.id in enabledIds
-                setOnLongClickListener { startActionDrag(row) }
+                setOnLongClickListener { onActionLongPress(row) }
                 setOnCheckedChangeListener { button, checked ->
                     try {
                         clearUndo.run()
@@ -843,7 +894,7 @@ class MainActivity : Activity() {
             val route = routes.optString(action.id).takeIf { it.isNotEmpty() }
             row.addView(HaloUi.label(this, actionSummary(action, scopes.getValue(action.id), route), 12f, HaloUi.secondary).apply {
                 setPadding(dp(34), 0, 0, dp(12))
-                setOnLongClickListener { startActionDrag(row) }
+                setOnLongClickListener { onActionLongPress(row) }
             }, android.widget.RelativeLayout.LayoutParams(-1, -2).apply { addRule(android.widget.RelativeLayout.BELOW, toggle.id); marginEnd = dp(48) })
             row.addView(HaloUi.button(this, "⋮").apply {
                 contentDescription = getString(R.string.action_manage_description, action.title)
@@ -852,7 +903,7 @@ class MainActivity : Activity() {
                 minimumWidth = 0
                 minWidth = 0
                 setPadding(0, 0, 0, 0)
-                setOnLongClickListener { startActionDrag(row) }
+                setOnLongClickListener { onActionLongPress(row) }
                 setOnClickListener { showActionMenu(this, action, index, actions.size) }
             }, android.widget.RelativeLayout.LayoutParams(dp(48), dp(48)).apply {
                 addRule(android.widget.RelativeLayout.ALIGN_PARENT_END)
@@ -861,14 +912,18 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun startActionDrag(row: View): Boolean {
-        if (actionQuery.isNotBlank()) { toast(R.string.action_search_drag_hint); return false }
-        if (draggedActionRow != null) return false
+    private fun onActionLongPress(row: View): Boolean {
+        // Consume blocked drags too. Otherwise releasing the hold can toggle the switch or open ⋮.
+        if (actionQuery.isNotBlank()) {
+            toast(R.string.action_search_drag_hint)
+            return true
+        }
+        if (draggedActionRow != null) return true
         draggedActionRow = row
         if (!row.startDragAndDrop(ClipData.newPlainText("ActionHalo action", row.tag as String),
                 View.DragShadowBuilder(row), row, 0)) {
             draggedActionRow = null
-            return false
+            return true
         }
         row.alpha = 0.4f
         row.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -945,8 +1000,10 @@ class MainActivity : Activity() {
 
     private fun showActionMenu(anchor: View, action: HaloAction, index: Int, count: Int) {
         PopupMenu(this, anchor).apply {
-            menu.add(0, 1, 0, R.string.action_move_up).isEnabled = index > 0
-            menu.add(0, 2, 1, R.string.action_move_down).isEnabled = index + 1 < count
+            if (actionQuery.isBlank()) {
+                menu.add(0, 1, 0, R.string.action_move_up).isEnabled = index > 0
+                menu.add(0, 2, 1, R.string.action_move_down).isEnabled = index + 1 < count
+            }
             if (store.canEdit(action)) {
                 menu.add(0, 3, 2, R.string.edit_action)
                 menu.add(0, 7, 6, R.string.action_duplicate)

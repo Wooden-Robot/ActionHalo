@@ -17,5 +17,5 @@
     <string name="actions_disable_all">停用全部全局动作</string>
     <string name="actions_reset_all">恢复默认动作</string>
     <string name="actions_reset_confirm">恢复内置动作并移除自定义动作？操作后可立即撤销。</string>
-    <string name="app_rules_active">已启用按应用选文规则</string>
+    <string name="app_rules_active">默认已关闭。单独设置的应用仍可显示圆环或按钮。</string>
 </resources>

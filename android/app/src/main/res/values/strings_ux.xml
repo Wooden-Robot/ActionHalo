@@ -17,5 +17,5 @@
     <string name="actions_disable_all">Turn off all global actions</string>
     <string name="actions_reset_all">Restore default actions</string>
     <string name="actions_reset_confirm">Restore built-in actions and remove custom actions? You can undo immediately afterward.</string>
-    <string name="app_rules_active">Per-app selection rules are enabled</string>
+    <string name="app_rules_active">Off by default. Apps with their own rules can still show the wheel or button.</string>
 </resources>

@@ -1,10 +1,25 @@
 package com.actionhalo.android
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TelegramCopyPolicyTest {
+    @Test fun wechatNeedsAFreshWriteAtTheUsersCopyTap() {
+        val tap = 50_000L
+        assertFalse(TelegramCopyPolicy.isWechatCopyAtTap(tap - 1, tap, tap + 120))
+        assertTrue(TelegramCopyPolicy.isWechatCopyAtTap(tap, tap, tap + 120))
+        assertTrue(TelegramCopyPolicy.isWechatCopyAtTap(tap + 100, tap, tap + 120))
+        assertFalse(TelegramCopyPolicy.isWechatCopyAtTap(tap - 201, tap, tap + 120))
+        assertFalse(TelegramCopyPolicy.isWechatCopyAtTap(tap + 251, tap, tap + 300))
+        assertFalse(TelegramCopyPolicy.isWechatCopyAtTap(tap + 121, tap, tap + 120))
+        assertFalse(TelegramCopyPolicy.isWechatCopyAtTap(tap, tap, tap + 1_001))
+        assertFalse(TelegramCopyPolicy.isWechatCopyAtTap(tap, tap, tap - 1))
+        assertFalse(TelegramCopyPolicy.isWechatCopyAtTap(0, 0, 0))
+    }
+
     @Test fun acceptsOnlyCopyCommandsFromOfficialTelegramButtonClasses() {
         assertTrue(matches("org.telegram.messenger", "Copy"))
         assertTrue(matches("org.telegram.messenger.web", "复制"))
@@ -38,6 +53,31 @@ class TelegramCopyPolicyTest {
         assertFalse(TelegramCopyPolicy.isCopyLabel("Copy link", "Copy"))
         assertFalse(TelegramCopyPolicy.isCopyLabel("This message says Copy", "Copy"))
         assertFalse(TelegramCopyPolicy.isCopyLabel("", ""))
+    }
+
+    @Test fun customCopyRequiresAnExactKnownOrSystemLabelOnAnAppAction() {
+        val copy = 0x7f080123
+        val actions = listOf(16 to null, 0x7f080124 to "复制链接", copy to " 复制 ")
+        assertEquals(copy, TelegramCopyPolicy.customCopyActionId(actions, "Copy"))
+        assertEquals(copy, TelegramCopyPolicy.customCopyActionId(listOf(copy to "Kopieren"), "Kopieren"))
+        assertNull(TelegramCopyPolicy.customCopyActionId(emptyList(), "Copy"))
+        for (label in listOf(null, "", " ", "复制链接", "Copy link", "Kopieren", "请复制")) {
+            assertNull(TelegramCopyPolicy.customCopyActionId(listOf(copy to label), "Copy"))
+        }
+    }
+
+    @Test fun customCopyNeverInvokesRelabeledSystemActionsOrInvalidResourceIds() {
+        // ACTION_CLICK, ACTION_LONG_CLICK and ACTION_COPY are framework actions.
+        for (id in listOf(16, 32, 0x4000, 0x01020001, 0, -1, 0x7f000001)) {
+            assertNull(TelegramCopyPolicy.customCopyActionId(listOf(id to "复制"), "Copy"))
+        }
+    }
+
+    @Test fun customCopyRejectsCompetingLabelsAndReusedActionIds() {
+        val copy = 0x7f080123
+        for (other in listOf(0x7f080124 to "Copy", 16 to "复制", copy to "复制", copy to "删除", copy to null)) {
+            assertNull(TelegramCopyPolicy.customCopyActionId(listOf(copy to "复制", other), "Copy"))
+        }
     }
 
     @Test fun delayedOrFutureEventsDoNotReadTheClipboard() {
@@ -77,6 +117,50 @@ class TelegramCopyPolicyTest {
         assertTrue(TelegramCopyPolicy.isFreshAssistedClip(14_000, 10_000, 14_000))
         assertFalse(TelegramCopyPolicy.isFreshAssistedClip(10_001, 10_000, 14_001))
         assertFalse(TelegramCopyPolicy.isFreshAssistedClip(Long.MAX_VALUE, 1, Long.MAX_VALUE))
+    }
+
+    @Test fun delayedCopyPreviewIsLimitedToTheSecondAfterAValidCopy() {
+        assertFalse(TelegramCopyPolicy.isDelayedCopyCandidate(999, 1000, 1010))
+        assertFalse(TelegramCopyPolicy.isDelayedCopyCandidate(1010, 1000, 1010))
+        assertTrue(TelegramCopyPolicy.isDelayedCopyCandidate(1011, 1000, 1010))
+        assertTrue(TelegramCopyPolicy.isDelayedCopyCandidate(2010, 1000, 1010))
+        assertFalse(TelegramCopyPolicy.isDelayedCopyCandidate(2011, 1000, 1010))
+        assertFalse(TelegramCopyPolicy.isDelayedCopyCandidate(6001, 1000, 6000))
+    }
+
+    @Test fun delayedCopyMustMatchTheIndependentlyKnownNativeSelectionExactly() {
+        val selection = "中 文\n&+"
+        assertTrue(TelegramCopyPolicy.matchesNativeSelection(selection, StringBuilder(selection)))
+        assertFalse(TelegramCopyPolicy.matchesNativeSelection(null, selection))
+        assertFalse(TelegramCopyPolicy.matchesNativeSelection(selection, null))
+        assertFalse(TelegramCopyPolicy.matchesNativeSelection(selection, "中 文 &+"))
+        assertFalse(TelegramCopyPolicy.matchesNativeSelection(selection, "$selection "))
+        assertFalse(TelegramCopyPolicy.matchesNativeSelection(selection, "中 文"))
+    }
+
+    @Test fun aSlowCopyCanOnlyUseAnExactNativeSelectionBeforeItsSourceExpires() {
+        val selected = "第一行\n第二行"
+        fun matches(candidate: String?, timestamp: Long, finished: Long = 1_100L) =
+            TelegramCopyPolicy.matchesSlowNativeCopy(selected, candidate, timestamp, 1_000L, finished)
+        assertTrue(matches(selected, 2_600L))
+        assertTrue(matches(selected, 4_100L))
+        assertFalse(matches("第一行 第二行", 2_600L))
+        assertFalse(matches(null, 2_600L))
+        assertFalse(TelegramCopyPolicy.matchesSlowNativeCopy(null, selected, 2_600L, 1_000L, 1_100L))
+        assertFalse(matches(selected, 4_101L))
+        assertFalse(matches(selected, 5_001L, finished = 3_000L))
+        assertFalse(matches(selected, 1_099L))
+        assertFalse(matches(selected, 2_600L, finished = 900L))
+    }
+
+    @Test fun manualCopyRequiresAWriteAfterThePromptAndNoLaterThanConfirmation() {
+        assertTrue(TelegramCopyPolicy.isManualCopyCandidate(101, 100, 30_100))
+        assertTrue(TelegramCopyPolicy.isManualCopyCandidate(30_100, 100, 30_100))
+        assertFalse(TelegramCopyPolicy.isManualCopyCandidate(100, 100, 30_100))
+        assertFalse(TelegramCopyPolicy.isManualCopyCandidate(30_101, 100, 30_100))
+        assertFalse(TelegramCopyPolicy.isManualCopyCandidate(150, 100, 30_101))
+        assertFalse(TelegramCopyPolicy.isManualCopyCandidate(100, 100, 99))
+        assertFalse(TelegramCopyPolicy.isManualCopyCandidate(10, 0, 100))
     }
 
     private fun matches(pkg: String, label: String) = TelegramCopyPolicy.isCopyClick(

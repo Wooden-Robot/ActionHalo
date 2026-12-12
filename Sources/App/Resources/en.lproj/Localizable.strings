@@ -362,7 +362,10 @@
 "preparing the ActionHalo plugin folder" = "preparing the ActionHalo plugin folder";
 "migrating the login item" = "migrating the login item";
 "recording migration completion" = "recording migration completion";
-"ENTER · SELECT  ESC · CLOSE" = "ENTER · SELECT  ESC · CLOSE";
+"Click center to close" = "Click center to close";
+"%02d  Click to select" = "%02d  Click to select";
+"%02d  Release to select" = "%02d  Release to select";
+"%02d  ↵ Run · Esc Close" = "%02d  ↵ Run · Esc Close";
 "Use arrow keys or Tab to choose an action, Enter to run it, and Escape to close." = "Use arrow keys or Tab to choose an action, Enter to run it, and Escape to close.";
 "Another plugin operation is in progress. Please try again shortly." = "Another plugin operation is in progress. Please try again shortly.";
 "Plugin Operation in Progress" = "Plugin Operation in Progress";

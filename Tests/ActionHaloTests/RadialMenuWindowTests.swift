@@ -37,6 +37,56 @@ final class RadialMenuWindowTests: GlobalStateTestCase {
         }
     }
 
+    func testCenterHintsFollowTheCurrentInputEvenWithinTheSameSector() throws {
+        isolateStandardUserDefaults(keys: ["AppLanguage"])
+        for (language, idle, keyboard, hover, pressed) in [
+            ("en", "Click center to close", "01  ↵ Run · Esc Close", "01  Click to select", "01  Release to select"),
+            ("zh-Hans", "点圆心关闭", "01  回车执行 · Esc 关闭", "01  点击执行", "01  松开执行")
+        ] {
+            UserDefaults.standard.set(language, forKey: "AppLanguage")
+            let window = RadialMenuWindow()
+            defer { window.hideMenu() }
+            window.showMenu(at: NSPoint(x: 400, y: 300), items: makeItems(count: 4), selectedText: "hello")
+            let view = try XCTUnwrap(renderedMenuView(in: window))
+            let hint = try XCTUnwrap(view.layer?.sublayers?.compactMap { $0 as? CATextLayer }.last)
+            func check(_ text: String) {
+                XCTAssertEqual(hint.string as? String, text)
+                let font = NSFont.monospacedSystemFont(ofSize: hint.fontSize, weight: .semibold)
+                XCTAssertLessThanOrEqual((text as NSString).size(withAttributes: [.font: font]).width, hint.bounds.width)
+            }
+            check(idle)
+            view.prepareForKeyboardNavigation()
+            check(keyboard)
+            let target = view.convert(NSPoint(x: view.trackingCenter.x + 80, y: view.trackingCenter.y + 80), to: nil)
+            view.mouseMoved(with: try mouseEvent(.mouseMoved, at: target, in: window))
+            check(hover)
+            view.mouseDown(with: try mouseEvent(.leftMouseDown, at: target, in: window))
+            check(pressed)
+            view.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: target, in: window))
+            check(pressed)
+        }
+    }
+
+    func testStandardWheelShowsThePageControlHintAndResetsItOnPageChange() throws {
+        isolateStandardUserDefaults(keys: ["AppLanguage"])
+        UserDefaults.standard.set("zh-Hans", forKey: "AppLanguage")
+        UserDefaults.standard.set(false, forKey: "WheelBackdropEnabled")
+        UserDefaults.standard.set(6, forKey: "maxRadialMenuItems")
+        let window = RadialMenuWindow()
+        defer { window.hideMenu() }
+        window.showMenu(at: NSPoint(x: 400, y: 300), items: makeItems(count: 8), selectedText: "hello")
+        let view = try XCTUnwrap(renderedMenuView(in: window))
+        let hint = try XCTUnwrap(view.layer?.sublayers?.compactMap { $0 as? CATextLayer }.last)
+        let target = view.convert(NSPoint(x: view.trackingCenter.x - 54, y: view.trackingCenter.y + 94), to: nil)
+        view.mouseMoved(with: try mouseEvent(.mouseMoved, at: target, in: window))
+        XCTAssertEqual(hint.string as? String, "06  点击执行")
+        view.mouseDown(with: try mouseEvent(.leftMouseDown, at: target, in: window))
+        XCTAssertEqual(hint.string as? String, "06  松开执行")
+        view.mouseUp(with: try mouseEvent(.leftMouseUp, at: target, in: window))
+        XCTAssertTrue(matchesPagePrev(view.menuItems.first))
+        XCTAssertEqual(hint.string as? String, "点圆心关闭")
+    }
+
     func testKeyboardSelectionReleasesFocusBeforeActionCallback() throws {
         UserDefaults.standard.set(true, forKey: "WheelBackdropEnabled")
         let window = RadialMenuWindow()
@@ -74,8 +124,18 @@ final class RadialMenuWindowTests: GlobalStateTestCase {
             keyboardNavigation: true
         )
         let menu = try XCTUnwrap(renderedMenuView(in: window))
-        menu.onItemSelected?(try XCTUnwrap(menu.menuItems.last))
+        let target = menu.convert(NSPoint(x: menu.trackingCenter.x - 54, y: menu.trackingCenter.y + 94), to: nil)
+        menu.mouseDown(with: try mouseEvent(.leftMouseDown, at: target, in: window))
+        for isRepeat in [false, true] {
+            menu.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1,
+                windowNumber: window.windowNumber, context: nil, characters: "\r",
+                charactersIgnoringModifiers: "\r", isARepeat: isRepeat, keyCode: 36
+            )))
+        }
+        menu.mouseUp(with: try mouseEvent(.leftMouseUp, at: target, in: window))
         XCTAssertTrue(matchesPagePrev(menu.menuItems.first))
+        XCTAssertEqual(menu.menuItems.dropFirst().first?.title, "Item 6")
         XCTAssertTrue(window.canBecomeKey)
         XCTAssertTrue(window.firstResponder === menu)
         XCTAssertTrue(window.isVisible)
@@ -250,89 +310,120 @@ final class RadialMenuWindowTests: GlobalStateTestCase {
         window.hideMenu()
     }
 
-    func testRepeatedMouseUpDispatchesExecutableActionOnlyOnce() throws {
+    func testMouseReleaseRequiresAPressInTheCurrentPresentationAndDispatchesOnlyOnce() throws {
         UserDefaults.standard.set(false, forKey: "WheelBackdropEnabled")
         let window = RadialMenuWindow()
-        window.showMenu(
-            at: NSPoint(x: 400, y: 300),
-            items: makeItems(count: 4),
-            selectedText: "hello"
-        )
-        let radialMenuView = try XCTUnwrap(renderedMenuView(in: window))
-        var selectionCount = 0
-        window.onItemSelected = { _ in
-            selectionCount += 1
-        }
+        let items = makeItems(count: 4)
+        let anchor = NSPoint(x: 400, y: 300)
+        window.showMenu(at: anchor, items: items, selectedText: "first")
+        defer { window.hideMenu() }
+        let view = try XCTUnwrap(renderedMenuView(in: window))
+        var selections: [String] = []
+        window.onItemSelected = { selections.append($0.title) }
+        let radius = (view.innerRadius + view.outerRadius) / 2
+        let point = view.convert(NSPoint(
+            x: view.trackingCenter.x + radius * cos(.pi / 4),
+            y: view.trackingCenter.y + radius * sin(.pi / 4)
+        ), to: nil)
+        let press = try mouseEvent(.leftMouseDown, at: point, in: window)
+        let release = try mouseEvent(.leftMouseUp, at: point, in: window)
 
-        let radius = (radialMenuView.innerRadius + radialMenuView.outerRadius) / 2
-        let point = NSPoint(
-            x: radialMenuView.trackingCenter.x + radius * cos(.pi / 4),
-            y: radialMenuView.trackingCenter.y + radius * sin(.pi / 4)
-        )
-        let event = try XCTUnwrap(
-            NSEvent.mouseEvent(
-                with: .leftMouseUp,
-                location: point,
-                modifierFlags: [],
-                timestamp: 1,
-                windowNumber: window.windowNumber,
-                context: nil,
-                eventNumber: 1,
-                clickCount: 1,
-                pressure: 0
-            )
-        )
-
-        radialMenuView.mouseUp(with: event)
-        radialMenuView.mouseUp(with: event)
-
-        XCTAssertEqual(selectionCount, 1)
-        window.hideMenu()
+        XCTAssertTrue(view.acceptsFirstMouse(for: press))
+        view.mouseDown(with: press)
+        window.showMenu(at: anchor, items: items, selectedText: "second")
+        view.mouseUp(with: release)
+        XCTAssertTrue(selections.isEmpty)
+        view.mouseDown(with: press)
+        view.mouseUp(with: release)
+        view.mouseUp(with: release)
+        XCTAssertEqual(selections, ["Item 1"])
     }
 
-    func testClickInOuterDirectionalAreaDispatchesAction() throws {
+    func testDirectionalDragsAndDirectPressesUseDifferentHitAreas() throws {
+        let window = RadialMenuWindow()
+        defer { window.hideMenu() }
+        let anchor = NSPoint(x: 400, y: 300)
+        let first = NSPoint(x: 80, y: 80)
+        let second = NSPoint(x: 80, y: -80)
+        let shortSwipe = NSPoint(x: 13, y: 13)
+        let cases: [(String, NSPoint, NSPoint, NSPoint, String?)] = [
+            ("drag to another action", first, first, second, "Item 2"),
+            ("drag past another action", first, second, NSPoint(x: 120, y: -120), "Item 2"),
+            ("small drift across an action boundary", NSPoint(x: 100, y: 7), NSPoint(x: 100, y: 1), NSPoint(x: 100, y: -5), nil),
+            ("drag from blank padding", NSPoint(x: 135, y: 45), first, second, nil),
+            ("short directional swipe", .zero, .zero, shortSwipe, "Item 1"),
+            ("return to center", .zero, shortSwipe, NSPoint(x: 9, y: 9), nil),
+            ("release at the center deadzone boundary", first, shortSwipe, NSPoint(x: 16, y: 0), nil)
+        ]
+        for (gesture, start, middle, end, expected) in cases {
+            window.showMenu(at: anchor, items: makeItems(count: 4), selectedText: "hello")
+            let view = try XCTUnwrap(renderedMenuView(in: window))
+            var selections: [String] = []
+            window.onItemSelected = { selections.append($0.title) }
+            func point(_ offset: NSPoint) -> NSPoint {
+                view.convert(NSPoint(x: view.trackingCenter.x + offset.x, y: view.trackingCenter.y + offset.y), to: nil)
+            }
+            view.mouseDown(with: try mouseEvent(.leftMouseDown, at: point(start), in: window))
+            view.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: point(middle), in: window))
+            view.mouseUp(with: try mouseEvent(.leftMouseUp, at: point(end), in: window))
+            XCTAssertEqual(selections, expected.map { [$0] } ?? [], gesture)
+        }
+    }
+
+    func testGapsDisabledActionsAndBoundaryJitterAllowAnotherClickInTheSameMenu() throws {
+        let window = RadialMenuWindow()
+        defer { window.hideMenu() }
+        var items = makeItems(count: 4)
+        items[2].isExecutable = false
+        window.showMenu(at: NSPoint(x: 400, y: 300), items: items, selectedText: "hello")
+        let view = try XCTUnwrap(renderedMenuView(in: window))
+        var selections: [String] = []
+        window.onItemSelected = { selections.append($0.title) }
+        func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+            view.convert(NSPoint(x: view.trackingCenter.x + x, y: view.trackingCenter.y + y), to: nil)
+        }
+        for (press, release) in [
+            (point(100, 2), point(100, 2)),       // Gap between items 1 and 2.
+            (point(-80, -80), point(-80, -80)),   // Disabled item 3.
+            (point(100, 7), point(100, -5))       // Small drift from item 1 to item 2.
+        ] {
+            view.mouseDown(with: try mouseEvent(.leftMouseDown, at: press, in: window))
+            view.mouseUp(with: try mouseEvent(.leftMouseUp, at: release, in: window))
+            XCTAssertTrue(selections.isEmpty)
+        }
+        let action = point(80, 80)
+        view.mouseDown(with: try mouseEvent(.leftMouseDown, at: action, in: window))
+        view.mouseUp(with: try mouseEvent(.leftMouseUp, at: action, in: window))
+        XCTAssertEqual(selections, ["Item 1"])
+    }
+
+    func testCenterDragCanOvershootTheVisibleRing() throws {
         UserDefaults.standard.set(false, forKey: "WheelBackdropEnabled")
         let window = RadialMenuWindow()
-        window.showMenu(
-            at: NSPoint(x: 400, y: 300),
-            items: makeItems(count: 4),
-            selectedText: "hello"
-        )
-        let radialMenuView = try XCTUnwrap(renderedMenuView(in: window))
+        window.showMenu(at: NSPoint(x: 400, y: 300), items: makeItems(count: 4), selectedText: "hello")
+        defer { window.hideMenu() }
+        let view = try XCTUnwrap(renderedMenuView(in: window))
         let contentView = try XCTUnwrap(window.contentView)
-        var selectionCount = 0
-        window.onItemSelected = { _ in
-            selectionCount += 1
-        }
+        var selections = 0
+        window.onItemSelected = { _ in selections += 1 }
+        let radius = view.outerRadius + 59
+        let point = view.convert(NSPoint(
+            x: view.trackingCenter.x + radius * cos(.pi / 4),
+            y: view.trackingCenter.y + radius * sin(.pi / 4)
+        ), to: nil)
+        XCTAssertTrue(contentView.hitTest(point) === view)
+        view.mouseDown(with: try mouseEvent(.leftMouseDown, at: view.convert(view.trackingCenter, to: nil), in: window))
+        view.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: point, in: window))
+        view.mouseUp(with: try mouseEvent(.leftMouseUp, at: point, in: window))
+        XCTAssertEqual(selections, 1)
+    }
 
-        let radius = radialMenuView.outerRadius + 60
-        let point = NSPoint(
-            x: radialMenuView.trackingCenter.x + radius * cos(.pi / 4),
-            y: radialMenuView.trackingCenter.y + radius * sin(.pi / 4)
-        )
-        let hitView = contentView.hitTest(point)
-        XCTAssertTrue(
-            hitView === radialMenuView,
-            "Expected RadialMenuView, got \(String(describing: hitView.map { type(of: $0) }))"
-        )
-
-        let event = try XCTUnwrap(
-            NSEvent.mouseEvent(
-                with: .leftMouseUp,
-                location: point,
-                modifierFlags: [],
-                timestamp: 1,
-                windowNumber: window.windowNumber,
-                context: nil,
-                eventNumber: 1,
-                clickCount: 1,
-                pressure: 0
-            )
-        )
-        hitView?.mouseUp(with: event)
-
-        XCTAssertEqual(selectionCount, 1)
-        window.hideMenu()
+    private func mouseEvent(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(
+            with: type, location: point, modifierFlags: [], timestamp: 1,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+            clickCount: 1, pressure: 0
+        ))
     }
 
     func testInvalidStoredPageSizeFallsBackToDefault() {

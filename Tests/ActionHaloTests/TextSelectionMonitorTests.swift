@@ -239,33 +239,23 @@ final class TextSelectionMonitorTests: XCTestCase {
         XCTAssertTrue(TextSelectionMonitor.hasUsableClipboardText("hello"))
     }
 
-    func testShouldSuppressForFileDragPasteboardDetectsDraggedFiles() {
-        XCTAssertTrue(TextSelectionMonitor.shouldSuppressForFileDragPasteboard(
-            typeIdentifiers: [NSPasteboard.PasteboardType.fileURL.rawValue]
-        ))
-        XCTAssertTrue(TextSelectionMonitor.shouldSuppressForFileDragPasteboard(
-            typeIdentifiers: ["NSFilenamesPboardType"]
-        ))
-        XCTAssertFalse(TextSelectionMonitor.shouldSuppressForFileDragPasteboard(
-            typeIdentifiers: [NSPasteboard.PasteboardType.string.rawValue]
-        ))
-    }
-
-    func testIsFileDragInProgressRequiresPasteboardChangeDuringGesture() {
-        XCTAssertTrue(TextSelectionMonitor.isFileDragInProgress(
+    func testOnlyFreshNonemptyDragPayloadSuppressesSelection() {
+        for type: NSPasteboard.PasteboardType in [.fileURL, .string, .URL, .tiff] {
+            XCTAssertTrue(TextSelectionMonitor.didStartDragAndDrop(
+                dragPasteboardChangeCountAtMouseDown: 1,
+                currentDragPasteboardChangeCount: 2,
+                types: [type]
+            ))
+            XCTAssertFalse(TextSelectionMonitor.didStartDragAndDrop(
+                dragPasteboardChangeCountAtMouseDown: 2,
+                currentDragPasteboardChangeCount: 2,
+                types: [type]
+            ))
+        }
+        XCTAssertFalse(TextSelectionMonitor.didStartDragAndDrop(
             dragPasteboardChangeCountAtMouseDown: 1,
             currentDragPasteboardChangeCount: 2,
-            typeIdentifiers: [NSPasteboard.PasteboardType.fileURL.rawValue]
-        ))
-        XCTAssertFalse(TextSelectionMonitor.isFileDragInProgress(
-            dragPasteboardChangeCountAtMouseDown: 2,
-            currentDragPasteboardChangeCount: 2,
-            typeIdentifiers: [NSPasteboard.PasteboardType.fileURL.rawValue]
-        ))
-        XCTAssertFalse(TextSelectionMonitor.isFileDragInProgress(
-            dragPasteboardChangeCountAtMouseDown: 1,
-            currentDragPasteboardChangeCount: 2,
-            typeIdentifiers: [NSPasteboard.PasteboardType.string.rawValue]
+            types: []
         ))
     }
 

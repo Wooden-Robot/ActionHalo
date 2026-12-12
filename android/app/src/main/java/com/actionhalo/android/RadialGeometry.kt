@@ -33,6 +33,7 @@ internal class RadialGeometry(
         get() = if (actionCount == 0) 360f else 360f / actionCount
 
     val selectionRadius: Float = outerRadius + 32f * density
+    val ordinarySectorGapDegrees: Float get() = if (actionCount > 1) 2.5f else 0f
 
     /** Visible sector sweep; GTA leaves the gap immediately after each sector. */
     val sectorSweepDegrees: Float
@@ -73,22 +74,32 @@ internal class RadialGeometry(
         return pointAt(index, radius)
     }
 
-    fun hitTest(x: Float, y: Float): Target {
+    fun tapTarget(x: Float, y: Float): Target = targetAt(x, y, directional = false)
+
+    fun hitTest(x: Float, y: Float): Target = targetAt(x, y, directional = true)
+
+    private fun targetAt(x: Float, y: Float, directional: Boolean): Target {
         if (!x.isFinite() || !y.isFinite()) return Target.Outside
         val dx = x - centerX
         val dy = y - centerY
         val distance = hypot(dx, dy)
-        if (distance > selectionRadius) return Target.Outside
-        val deadzoneRadius = 16f * density
+        val limit = if (directional) selectionRadius else outerRadius
+        if (distance > limit) return Target.Outside
+        val deadzoneRadius = if (directional) 16f * density else innerRadius
         if (distance <= deadzoneRadius || actionCount == 0) return Target.Center
         val degrees = Math.toDegrees(atan2(dy, dx).toDouble()).toFloat()
         val normalized = ((degrees - sectorStartDegrees(0)) % 360f + 360f) % 360f
         val index = (normalized / sweepDegrees).toInt().coerceAtMost(actionCount - 1)
-        if (gtaMode && normalized - index * sweepDegrees > sectorSweepDegrees) return Target.Gap
+        val angleInSector = normalized - index * sweepDegrees
+        if (gtaMode && angleInSector > sectorSweepDegrees) return Target.Gap
+        if (!gtaMode && !directional) {
+            val halfGap = ordinarySectorGapDegrees / 2f
+            if (angleInSector < halfGap || angleInSector > sweepDegrees - halfGap) return Target.Gap
+        }
         return Target.Action(index)
     }
 
-    /** A narrow angular latch for an ongoing drag; direct taps use [hitTest]. */
+    /** A narrow angular latch for an ongoing drag; direct taps use [tapTarget]. */
     fun dragTarget(x: Float, y: Float, previousIndex: Int): Target {
         val target = hitTest(x, y)
         // Cancellation boundaries and the GTA gaps remain exact, including on release.

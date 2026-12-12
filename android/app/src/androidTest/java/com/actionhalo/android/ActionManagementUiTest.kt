@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inspector.WindowInspector
@@ -126,6 +127,7 @@ class ActionManagementUiTest {
         val store = ActionStore(context)
         val wanted = store.addCustom("Unique dictionary fixture", "https://example.com/?q={text}")
         val original = store.allActions()
+        val before = preferences.all.toMap()
         val title = wanted.title
         ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.ACTIONS)).use { scenario ->
             scenario.onActivity { activity ->
@@ -134,20 +136,92 @@ class ActionManagementUiTest {
                 search.setText(title)
                 assertEquals(listOf(title), settingsRowTitles(activity, original.map { it.title }))
                 val row = descendants(activity.window.decorView).single { it.tag == wanted.id }
-                assertFalse("Filtering must not use an incorrect global drag index", row.performLongClick())
+                assertTrue("A filtered long press must be consumed", row.performLongClick())
+                assertEquals("Filtering must not start a reorder preview", 1f, row.alpha, 0f)
                 assertEquals(original, store.allActions())
             }
             scenario.recreate()
             scenario.onActivity { activity ->
                 val search = descendants(activity.window.decorView).single { it.tag == "action_search" } as EditText
                 assertEquals(title, search.text.toString())
+                fun showsHelp(label: Int) = descendants(activity.window.decorView).filterIsInstance<android.widget.TextView>()
+                    .any { it.isShown && it.text.toString() == activity.getString(label) }
+                assertTrue(showsHelp(R.string.actions_filtered_body))
+                val clear = descendants(activity.window.decorView).single {
+                    it.contentDescription == activity.getString(R.string.action_search_clear)
+                }
+                assertTrue(clear.isShown && clear.width >= HaloUi.dp(activity, 48) && clear.height >= HaloUi.dp(activity, 48))
                 search.setText("No matching action fixture")
                 assertTrue(settingsRowTitles(activity, original.map { it.title }).isEmpty())
-                search.setText("")
+                assertTrue(clear.performClick())
+                assertTrue(search.text.isEmpty())
+                assertFalse(clear.isShown)
+                assertTrue(showsHelp(R.string.actions_body))
                 assertEquals(original.map { it.title }, settingsRowTitles(activity, original.map { it.title }))
             }
+            assertEquals(before, preferences.all)
             assertEquals(original, store.allActions())
         }
+    }
+
+    @Test fun longPressOnFilteredSwitchDoesNotToggleOnReleaseButATapStillWorks() {
+        val store = ActionStore(context)
+        store.setEnabled("google", false)
+        val before = preferences.all.toMap()
+        ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.ACTIONS)).use { scenario ->
+            val result = filterToOneAction(scenario)
+            lateinit var bounds: Rect
+            scenario.onActivity { activity ->
+                bounds = descendants(activity.window.decorView).filterIsInstance<Switch>()
+                    .single { it.text.toString() == result.title }.visibleScreenBounds()
+            }
+            fun press(duration: Long) {
+                val down = SystemClock.uptimeMillis()
+                injectTouch(down, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY())
+                try { SystemClock.sleep(duration) } finally {
+                    injectTouch(down, MotionEvent.ACTION_UP, bounds.exactCenterX(), bounds.exactCenterY())
+                }
+                instrumentation.settleInput()
+            }
+            press(ViewConfiguration.getLongPressTimeout() + 200L)
+            assertEquals("A blocked drag must not enable the action or reorder the catalog", before, preferences.all)
+            press(50)
+            assertTrue("A short tap must still toggle the filtered action", store.isEnabled(result.id))
+        }
+    }
+
+    @Test fun filteredActionMenuCannotMoveAnActionPastHiddenNeighbors() {
+        val store = ActionStore(context)
+        val before = store.allActions()
+        ActivityScenario.launch<MainActivity>(MainActivity.pageIntent(context, MainActivity.Page.ACTIONS)).use { scenario ->
+            val result = filterToOneAction(scenario)
+            assertTrue(before.indexOf(result) in 1 until before.lastIndex)
+            openManagement(scenario, result.title)
+            val edit = context.getString(R.string.edit_action)
+            val deadline = SystemClock.uptimeMillis() + 3_000
+            fun enabled(label: String) = automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)
+                ?.any { it.text?.toString() == label && it.isVisibleToUser && it.isEnabled } == true
+            while (!enabled(edit) && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(30)
+            assertTrue("Editing remains available in search results", enabled(edit))
+            for (label in listOf(R.string.action_move_up, R.string.action_move_down).map(context::getString)) {
+                if (enabled(label)) clickMenuText(label)
+                assertEquals("Filtered '$label' must not silently move an action", before, store.allActions())
+            }
+            clickMenuText(edit)
+            instrumentation.runOnMainSync { assertEquals(result.title, editorFields().first.text.toString()) }
+        }
+    }
+
+    private fun filterToOneAction(scenario: ActivityScenario<MainActivity>): HaloAction {
+        val actions = ActionStore(context).allActions()
+        val result = actions.single { it.id == "google" }
+        scenario.onActivity { activity ->
+            val views = descendants(activity.window.decorView)
+            views.filterIsInstance<EditText>().single { it.tag == "action_search" }.setText(result.template)
+            assertEquals(listOf(result.title), settingsRowTitles(activity, actions.map { it.title }))
+        }
+        awaitSettingsWindow(scenario)
+        return result
     }
 
     @Test fun oversizedEditorDraftStaysAvailableAfterRecreationWithoutBeingParcelled() {
@@ -373,6 +447,9 @@ class ActionManagementUiTest {
                 assertEquals(beforeDrag, preferences.all)
                 scenario.onActivity { activity ->
                     assertNotEquals(original.map { it.title }, settingsRowTitles(activity, original.map { it.title }))
+                    val other = descendants(activity.window.decorView).filterIsInstance<Switch>()
+                        .single { it.text.toString() == translate.title }
+                    assertTrue("A second hold during a drag must not turn into a tap", other.performLongClick())
                 }
             }
             assertEquals(beforeDrag, preferences.all)

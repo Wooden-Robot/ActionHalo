@@ -81,6 +81,7 @@ class GtaRadialMenuTest {
 
     @Test fun gtaDragUpdatesCenterBeforeReleaseAndExecutesOnlyTheFinalActionOnce() {
         withMenu(gtaMode = true) { menu ->
+            assertCenter(menu.view) { assertTrue(it.contains(menu.view.context.getString(R.string.radial_tap_to_close))) }
             val gesture = TouchStream()
             gesture.send(MotionEvent.ACTION_DOWN, menu.center)
             assertTrue(menu.executed.isEmpty())
@@ -88,7 +89,7 @@ class GtaRadialMenuTest {
             gesture.send(MotionEvent.ACTION_MOVE, menu.actions[0])
             assertCenter(menu.view) { text ->
                 assertTrue("The current action must appear while the finger is still down", text.contains(fixtureActions[0].title))
-                assertTrue("The center must identify the current slot", text.contains("01"))
+                assertTrue("The center must identify the slot and gesture", text.contains(menu.view.context.getString(R.string.radial_release, "01")))
             }
             instrumentation.runOnMainSync {
                 assertEquals(1.22f, actionButton(menu.view, fixtureActions[0].title).scaleX, 0.001f)
@@ -266,36 +267,23 @@ class GtaRadialMenuTest {
         }
     }
 
-    @Test fun stationaryTouchesBeyondTheWheelBufferDismissAfterTheFirstAnchorInBothModes() {
+    @Test fun stationaryTouchesOutsideTheVisibleWheelDismissAfterTheFirstAnchorInBothModes() {
         for (gta in listOf(true, false)) withMenu(gta) { menu ->
             TouchStream().apply {
                 send(MotionEvent.ACTION_DOWN, menu.center)
                 send(MotionEvent.ACTION_CANCEL, menu.center)
             }
-            val expected = fixtureActions[if (gta) 0 else 1]
-            for (bufferDp in listOf(31f, 32f)) {
-                val near = pointBeyondRightEdge(menu.view, bufferDp)
+            listOf(1f, 32f, 33f).forEachIndexed { index, offset ->
+                val blank = pointBeyondRightEdge(menu.view, offset)
                 TouchStream().apply {
-                    sendOnSurface(menu.view, MotionEvent.ACTION_DOWN, near)
-                    assertCenter(menu.view) { assertTrue("The outside buffer remains selectable", it.contains(expected.title)) }
-                    sendOnSurface(menu.view, MotionEvent.ACTION_UP, near)
-                }
-                assertEquals(listOf(expected.id), menu.executed.toList())
-                assertEquals(0, menu.dismissals.get())
-                menu.executed.clear()
-                instrumentation.runOnMainSync { menu.view.beginInteractionSession() }
-            }
-            val far = pointBeyondRightEdge(menu.view, 33f)
-            repeat(2) { index ->
-                TouchStream().apply {
-                    send(MotionEvent.ACTION_DOWN, far)
+                    sendOnSurface(menu.view, MotionEvent.ACTION_DOWN, blank)
                     assertWheelCenter(menu.view, menu.center)
                     assertCenter(menu.view) { text ->
                         assertTrue("A stationary outside press must not preview an action", fixtureActions.none { text.contains(it.title) })
                     }
                     assertEquals(index, menu.dismissals.get())
                     if (index == 1) SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 50)
-                    send(MotionEvent.ACTION_UP, far)
+                    sendOnSurface(menu.view, MotionEvent.ACTION_UP, blank)
                 }
                 assertTrue("Outside taps and held releases must only close", menu.executed.isEmpty())
                 assertEquals(index + 1, menu.dismissals.get())
@@ -362,9 +350,11 @@ class GtaRadialMenuTest {
             assertEquals("Re-entering the buffer must allow one release action", listOf(expected.id), menu.executed.toList())
             instrumentation.runOnMainSync { menu.view.beginInteractionSession() }
             TouchStream().apply {
-                send(MotionEvent.ACTION_DOWN, far)
+                val start = pointBeyondRightEdge(menu.view, 32f + ViewConfiguration.get(context).scaledTouchSlop /
+                    context.resources.displayMetrics.density + 3f)
+                send(MotionEvent.ACTION_DOWN, start)
                 send(MotionEvent.ACTION_MOVE, near)
-                assertCenter(menu.view) { assertTrue("Even a short move back inside must restore selection", it.contains(expected.title)) }
+                assertCenter(menu.view) { assertTrue("A deliberate drag into the buffer must restore selection", it.contains(expected.title)) }
                 send(MotionEvent.ACTION_UP, near)
             }
             assertEquals(listOf(expected.id, expected.id), menu.executed.toList())
@@ -705,6 +695,7 @@ class GtaRadialMenuTest {
     }
 
     @Test fun pagingPreservesEightSlotsAndDispatchesTheCorrectSecondPageActionOnce() {
+        dismissSystemClipboardOverlay()
         val many = (1..10).map { HaloAction("page-$it", "Action $it", "$it", ActionType.COPY) }
         for (gta in listOf(true, false)) withMenu(gta, many) { menu ->
             lateinit var staleFirst: Button
@@ -965,13 +956,15 @@ class GtaRadialMenuTest {
                 assertCenter(menu.view) {
                     val detail = "count=$count GTA=$gta expected=${many[count].title} actual=$it center=${menu.center} points=${points.get()}"
                     assertTrue("First second-page action should be highlighted; $detail", it.contains(many[count].title))
-                    if (gta) assertTrue("First global slot should match; $detail", it.contains("SLOT %02d".format(Locale.ROOT, count + 1)))
+                    if (gta) assertTrue("First global slot should match; $detail",
+                        it.contains(menu.view.context.getString(R.string.radial_release, "%02d".format(Locale.ROOT, count + 1))))
                 }
                 dispatch(MotionEvent.ACTION_MOVE, points.get()[1])
                 assertCenter(menu.view) {
                     val detail = "count=$count GTA=$gta expected=${many[count + 1].title} actual=$it center=${menu.center} points=${points.get()}"
                     assertTrue("Second second-page action should be highlighted; $detail", it.contains(many[count + 1].title))
-                    if (gta) assertTrue("Second global slot should match; $detail", it.contains("SLOT %02d".format(Locale.ROOT, count + 2)))
+                    if (gta) assertTrue("Second global slot should match; $detail",
+                        it.contains(menu.view.context.getString(R.string.radial_release, "%02d".format(Locale.ROOT, count + 2))))
                 }
                 assertTrue(menu.executed.isEmpty())
                 dispatch(MotionEvent.ACTION_UP, points.get()[1])
@@ -1228,7 +1221,7 @@ class GtaRadialMenuTest {
     private fun actionButton(menu: RadialMenuView, title: String) = descendants(menu)
         .filterIsInstance<Button>().single { it.contentDescription?.toString() == title }
 
-    private fun pageButton(menu: RadialMenuView, description: Int) = actionButton(menu, context.getString(description))
+    private fun pageButton(menu: RadialMenuView, description: Int) = actionButton(menu, menu.context.getString(description))
 
     private fun buttonCenter(menu: RadialMenuView, description: Int): Point {
         val result = AtomicReference<Point>()

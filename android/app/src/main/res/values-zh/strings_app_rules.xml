@@ -10,8 +10,21 @@
     <string name="pause_add_tile">添加暂停快捷开关</string>
     <string name="pause_tile_manual">编辑系统快捷设置，添加「自动弹出」。点击选择暂停时长，再次点击即可恢复。</string>
     <string name="app_rules_trigger">触发方式</string>
+    <string name="wechat_selection_settings">微信选文设置</string>
+    <string name="app_rules_wechat_menu_hint">微信选文菜单兼容未开启。若选词后只见微信菜单，可在下方开启并保存。</string>
+    <string name="app_rules_wechat_menu_enable">仅为微信开启选文菜单兼容</string>
+    <string name="app_rules_wechat_menu_disable">关闭微信选文菜单兼容</string>
+    <string name="app_rules_wechat_menu_active">微信选文菜单兼容已单独开启。可在上方调整触发方式。</string>
+    <string name="app_rules_wechat_menu_global">「通用选文菜单兼容」已开启，微信无需单独开启。若只想用于微信，请先在「触发与权限」关闭通用开关，再回这里设置。</string>
+    <string name="app_rules_wechat_menu_both">通用兼容和微信单独兼容都已开启。若只想保留微信，请在「触发与权限」关闭「通用选文菜单兼容」。</string>
+    <string name="app_rules_wechat_menu_disabled">微信自动入口已停用。将上方触发方式改为「选中文字后自动弹出圆环」，即可设置菜单兼容。</string>
+    <string name="app_rules_wechat_menu_pending_enable">点「保存」后，仅为微信开启选文菜单兼容。</string>
+    <string name="app_rules_wechat_menu_pending_disable">点「保存」后，关闭微信选文菜单兼容。</string>
+    <string name="app_rules_wechat_read_hint">已允许读取选文。搜索和翻译可直接使用微信提供的选中片段。若读不到，请按提示点微信原菜单的「复制」。ActionHalo 不会代你复制。核实本次复制后会自动执行，否则会请你核对文字。</string>
+    <string name="app_rules_wechat_read_off">尚未允许读取选文。选好动作后，请按提示点微信原菜单的「复制」。核实本次复制后会自动执行，否则会请你核对文字。要直接使用微信提供的选文，请在首页打开「默认自动弹出圆环」并同意读取。</string>
+    <string name="app_rules_wechat_menu_consent">保存后，ActionHalo 会通过无障碍服务识别微信的选文菜单和选区变化。已有的选文读取授权保持不变。\n\n点圆环动作后，若能读取已授权的选文，就直接使用。否则请亲自点微信原菜单的「复制」。ActionHalo 不会要求微信自动复制。它会在可见窗口中核对本次复制的新文字，确认后自动执行所选动作。无法确认时，会请你核对文字。\n\n不会扫描聊天正文、监听剪贴板或保存选文。文字只交给所选动作对应的应用或网站。可随时在本页关闭，取消编辑不会生效。</string>
     <string name="app_rules_default">跟随全局设置</string>
-    <string name="app_rules_auto">调整选区后自动弹出</string>
+    <string name="app_rules_auto">选中文字后自动弹出圆环</string>
     <string name="app_rules_button">显示「打开圆环」按钮</string>
     <string name="app_rules_off">停用自动触发入口</string>
     <string name="app_rules_actions_count">自定义动作：%1$d 个</string>
@@ -21,5 +34,6 @@
     <string name="app_rules_move_up">将%1$s上移</string>
     <string name="app_rules_move_down">将%1$s下移</string>
     <string name="app_rules_consent_hint">原有同意设置仍然有效。自动选文需同意读取选文；仅提供选文菜单的应用需开启对应菜单兼容开关；不提供选文信息的应用需要手动入口。</string>
-    <string name="app_rules_remove">恢复全局设置</string>
+    <string name="app_rules_reset">重置规则</string>
+    <string name="app_rules_reset_preview">保存后，触发方式、动作和顺序都将跟随全局设置。</string>
 </resources>

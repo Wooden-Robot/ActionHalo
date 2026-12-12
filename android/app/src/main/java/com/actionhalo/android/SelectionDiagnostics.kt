@@ -8,11 +8,18 @@ internal object SelectionDiagnostics {
         MENU_NO_CHILD_WINDOW, MENU_SOURCE_MISMATCH, MENU_UNREADABLE, MENU_NO_COPY, MENU_AMBIGUOUS,
         MENU_MATCHED, MENU_STALE, MENU_ACCESS_DENIED, MENU_LONG_PRESS, MENU_RANGE_UNAVAILABLE,
         MENU_COLLAPSED, MENU_RESET, MENU_HOST_OBSCURED, MENU_HOST_REPLACED, MENU_MISSING,
-        MENU_NO_ACTIONS, HALO_ATTACHED, HALO_DETACHED, HALO_OUTSIDE_TOUCH,
+        MENU_NO_ACTIONS, MENU_UNCOVERED, MENU_SOURCE_SELECTION_READ, MENU_SOURCE_COPY, MENU_CUSTOM_COPY,
+        MENU_COPY_HINT, MENU_COPY_CHILD, MENU_SOURCE_CHANGED, MENU_SOURCE_DECLINED, MENU_CLICK_DECLINED,
+        MENU_WAIT_CANCELLED, MANUAL_COPY_OFFERED, MANUAL_COPY_CONFIRMED,
+        MANUAL_COPY_SOURCE_LOST, MANUAL_COPY_CANCELLED, MANUAL_COPY_CLICK, MANUAL_COPY_VERIFIED,
+        MANUAL_COPY_TOUCH, MANUAL_MENU_CLOSED,
+        NATIVE_REVIEW_OFFERED, NATIVE_SELECTION_LOST,
+        HALO_ACTION_SELECTED, HALO_ATTACHED, HALO_DETACHED, HALO_OUTSIDE_TOUCH,
         HALO_WAITING_MENU, HALO_NO_SPACE, HALO_HANDLE_PASSTHROUGH, HALO_VISIBLE, HALO_USER_CLOSED,
     }
     private val traces = ArrayDeque<Pair<Trace, Long>>()
     enum class MenuRejection { HIDDEN, PASSWORD, EDITABLE, SENSITIVE, UNSUPPORTED_CONTROL, TRUNCATED }
+    private var wechatFallback: String? = null
     private var menuRejections: Set<MenuRejection> = emptySet()
     private var menuProbe: Trace? = null
     private var menuProbeAt = 0L
@@ -30,6 +37,15 @@ internal object SelectionDiagnostics {
         menuRejections = rejections.toSet()
     }
 
+    fun beginWechatAction() { wechatFallback = null }
+
+    // Switching back to Diagnostics will replace the current probe with a different window.
+    // Keep only fixed categories from the failed attempt, never a node, label, range or text.
+    fun recordWechatFallback() {
+        val rejected = menuRejections.joinToString(",") { it.name }.ifEmpty { "NONE" }
+        wechatFallback = "${menuProbe?.name ?: "NONE"}/USER_COPY/$rejected"
+    }
+
     fun triggerReport(): String {
         val now = System.nanoTime()
         fun age(time: Long) = ((now - time) / 1_000_000).coerceAtLeast(0)
@@ -37,6 +53,7 @@ internal object SelectionDiagnostics {
             appendLine("menu_probe=${menuProbe?.name ?: "NONE"}")
             appendLine("menu_probe_age_ms=${if (menuProbe == null) -1 else age(menuProbeAt)}")
             appendLine("menu_node_rejections=" + menuRejections.joinToString(",") { it.name })
+            wechatFallback?.let { appendLine("wechat_copy_fallback=$it") }
             appendLine("trigger_recent_ms_ago=" + traces.joinToString(">") { (value, time) -> "${age(time)}:${value.name}" })
         }
     }
@@ -105,6 +122,7 @@ internal object SelectionDiagnostics {
     }
 
     fun reset() {
+        wechatFallback = null
         traces.clear()
         menuProbe = null
         menuProbeAt = 0L

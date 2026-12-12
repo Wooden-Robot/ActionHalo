@@ -1,0 +1,4 @@
+<resources>
+    <string name="clipboard_sensitive_title">剪贴板内容已标为敏感</string>
+    <string name="clipboard_sensitive">敏感内容仍可粘贴。ActionHalo 不会预览或发送。</string>
+</resources>

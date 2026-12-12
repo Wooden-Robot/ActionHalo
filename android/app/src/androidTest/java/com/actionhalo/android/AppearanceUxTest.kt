@@ -7,6 +7,7 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -167,6 +168,104 @@ class AppearanceUxTest {
                 assertEquals(16, HaloAppearance.actionsPerPage(context))
                 assertEquals(HaloAppearance.MENU_SIZE_DP, HaloAppearance.menuSizeDp(context))
             }
+        }
+    }
+
+    @Test fun customMenuActionTapStaysBoundedThroughDispatchButDraggingExpands() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val action = HaloAction("copy", "Fixture Copy", "", ActionType.COPY)
+            val menu = RadialMenuView(context).apply { setActions(listOf(action)) }
+            val window = SelectionHaloWindow(context, context.getSystemService(WindowManager::class.java),
+                Rect(0, 0, 1600, 2400), Rect(), menu, keepActionTapsBounded = true)
+            val size = window.params.width
+            val spec = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
+            window.root.measure(spec, spec)
+            window.root.layout(0, 0, size, size)
+            val button = descendants(menu).single { it.contentDescription == action.title }
+            val x = (button.left + button.right) / 2f
+            val y = (button.top + button.bottom) / 2f
+            var copies = 0
+            menu.onActionSelected = {
+                assertEquals("The source must stay exposed when Copy is dispatched", size, window.params.width)
+                copies++
+            }
+            val down = android.os.SystemClock.uptimeMillis()
+            fun send(action: Int, rawX: Float = x) {
+                val event = MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(), action, rawX, y, 0)
+                    .apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+                try { window.root.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+            send(MotionEvent.ACTION_DOWN)
+            assertEquals("Touching a visible action must retain its bounded input window", size, window.params.width)
+            window.updateSelectionMenu(false)
+            assertEquals("A transient menu update must not hide the target under the finger", View.VISIBLE, menu.visibility)
+            window.updateSelectionMenu(true)
+            send(MotionEvent.ACTION_UP)
+            assertEquals(1, copies)
+            menu.beginInteractionSession()
+            send(MotionEvent.ACTION_DOWN)
+            send(MotionEvent.ACTION_MOVE, x + android.view.ViewConfiguration.get(context).scaledTouchSlop + 5)
+            assertEquals(WindowManager.LayoutParams.MATCH_PARENT, window.params.width)
+            assertTrue(window.params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0)
+            send(MotionEvent.ACTION_CANCEL)
+            assertEquals(1, copies)
+        }
+    }
+
+    @Test fun deferredActionReleasesBackdropAndSourceTouchesUntilTheNextGesture() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val action = ActionStore(context).actions().first()
+            val menu = RadialMenuView(context).apply {
+                selectedText = "selected"
+                setActions(listOf(action))
+            }
+            val window = SelectionHaloWindow(context, context.getSystemService(WindowManager::class.java),
+                Rect(100, 200, 2100, 3000), Rect(100, 200, 600, 300), menu)
+            val size = window.params.width
+            val initialX = window.params.x
+            val initialY = window.params.y
+            val spec = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
+            window.root.measure(spec, spec)
+            window.root.layout(0, 0, size, size)
+            menu.onActionSelected = { window.releaseInteractionSurface() }
+            var dismissed = false
+            menu.onDismiss = { dismissed = true }
+            fun centerTouch(action: Int) {
+                val now = android.os.SystemClock.uptimeMillis()
+                val event = MotionEvent.obtain(now, now, action, size / 2f, size / 2f, 0)
+                try { window.root.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+            window.expand()
+            menu.translationX = 12f
+            menu.translationY = 23f
+            assertNotNull(window.root.background)
+            assertTrue(window.params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0)
+
+            descendants(menu).single { it.contentDescription == action.title }.performClick()
+            window.releaseInteractionSurface()
+            centerTouch(MotionEvent.ACTION_DOWN)
+            assertEquals(size, window.params.width)
+            assertEquals(size, window.params.height)
+            assertEquals(initialX + 12, window.params.x)
+            assertEquals(initialY + 23, window.params.y)
+            assertEquals(0f, menu.translationX, 0f)
+            assertEquals(0f, menu.translationY, 0f)
+            assertTrue(window.params.flags and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH != 0)
+            assertEquals(0, window.params.flags and (WindowManager.LayoutParams.FLAG_DIM_BEHIND or
+                WindowManager.LayoutParams.FLAG_BLUR_BEHIND or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE))
+            assertEquals(0f, window.params.dimAmount, 0f)
+            if (android.os.Build.VERSION.SDK_INT >= 31) assertEquals(0, window.params.blurBehindRadius)
+            assertNull(window.root.background)
+            centerTouch(MotionEvent.ACTION_UP)
+            assertTrue("The center still cancels a waiting action", dismissed)
+
+            menu.beginInteractionSession()
+            assertEquals(size, window.params.width)
+            centerTouch(MotionEvent.ACTION_DOWN)
+            assertEquals(WindowManager.LayoutParams.MATCH_PARENT, window.params.width)
+            assertEquals(0, window.params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.expand(withBackdrop = true)
+            assertNotNull(window.root.background)
         }
     }
 

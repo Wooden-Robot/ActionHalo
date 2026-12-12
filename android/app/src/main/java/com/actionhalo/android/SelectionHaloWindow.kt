@@ -15,6 +15,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /** Leave selection handles touchable until the user starts operating the wheel. */
 @android.annotation.SuppressLint("RtlHardcoded")
@@ -29,6 +30,8 @@ internal class SelectionHaloWindow(
     // cancellation / menu removal closes this bounded window through the source observer.
     private val onOutsideTouch: () -> Unit = {},
     private val keyboardBounds: List<Rect> = emptyList(),
+    private val keepActionTapsBounded: Boolean = false,
+    private val allowCompactPlacement: Boolean = keepActionTapsBounded,
 ) {
     private val margin = HaloUi.dp(context, 8)
     private var frame = HaloSafeArea.initialFrame(screen, source,
@@ -43,9 +46,12 @@ internal class SelectionHaloWindow(
     private var protectedAreas: List<Rect> = emptyList()
     private var appliedTouchRegion: Region? = null
     private var pressPoint: PointF? = null
+    private val boundedActionPress: Boolean
+        get() = keepActionTapsBounded && !expanded && pressPoint != null && menu.startedOnVisibleAction
     private var backdropShown = false
+    private var unbindBackdrop: (() -> Unit)? = null
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val heldBackdrop = Runnable { showBackdrop() }
+    private val heldBackdrop = Runnable { showGestureBackdrop() }
     private val touchRegionLayout = ViewTreeObserver.OnGlobalLayoutListener { updateTouchableRegion() }
     private val viewport = Rect(screen)
     val root = object : FrameLayout(context) {
@@ -77,7 +83,8 @@ internal class SelectionHaloWindow(
                 return true
             }
             // Handle bounds can update before the window has finished moving out of their way.
-            if (!expanded && protectedAreas.any { it.contains(event.rawX.toInt(), event.rawY.toInt()) }) return false
+            if (!expanded && !boundedActionPress && protectedAreas.any { it.contains(event.rawX.toInt(), event.rawY.toInt()) }) return false
+            var restorePlacement = false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     pressPoint = PointF(event.rawX, event.rawY)
@@ -87,11 +94,12 @@ internal class SelectionHaloWindow(
                 MotionEvent.ACTION_MOVE -> pressPoint?.let { start ->
                     if (hypot(event.rawX - start.x, event.rawY - start.y) > touchSlop) {
                         removeCallbacks(heldBackdrop)
-                        showBackdrop()
+                        showGestureBackdrop()
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL,
                 MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+                    restorePlacement = boundedActionPress
                     removeCallbacks(heldBackdrop)
                     pressPoint = null
                 }
@@ -102,7 +110,10 @@ internal class SelectionHaloWindow(
             val y = if (expanded) frame.top + menu.translationY else origin[1].toFloat()
             // Expanding a window can change its local input coordinates during the same gesture.
             val translated = MotionEvent.obtain(event).apply { setLocation(event.rawX - x, event.rawY - y) }
-            return try { menu.dispatchTouchEvent(translated) } finally { translated.recycle() }
+            return try { menu.dispatchTouchEvent(translated) } finally {
+                translated.recycle()
+                if (restorePlacement && isAttachedToWindow) updateProtectedAreas(protectedAreas)
+            }
         }
     }.apply {
         addView(menu, FrameLayout.LayoutParams(size, size))
@@ -130,6 +141,9 @@ internal class SelectionHaloWindow(
         x = frame.left - screen.left
         y = frame.top - screen.top
         dimAmount = 0f
+        // Keep the displayed touch surface in sync with the new action coordinates
+        // when a late toolbar forces the wheel to switch sides.
+        if (Build.VERSION.SDK_INT >= 34) setCanPlayMoveAnimation(false)
         if (Build.VERSION.SDK_INT >= 30) {
             setFitInsetsTypes(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
         }
@@ -141,13 +155,15 @@ internal class SelectionHaloWindow(
     init {
         menu.bindTouchSurface(root)
         menu.screenOriginForAnchor = { frame.left + menu.translationX to frame.top + menu.translationY }
-        menu.onInteractionStarted = { expand(withBackdrop = false) }
+        menu.onInteractionStarted = {
+            if (!keepActionTapsBounded || !menu.startedOnVisibleAction) expand(withBackdrop = false)
+        }
     }
 
     fun updateProtectedAreas(areas: List<Rect>) {
         protectedAreas = areas.map(::Rect)
         updateTouchableRegion()
-        if (expanded || selectionMoving) return
+        if (expanded || boundedActionPress || selectionMoving) return
         placementBlocked = false
         if (size == preferredSize && areas.none { Rect.intersects(frame, it) }) return updateVisibility()
         val source = Rect().apply { areas.forEach(::union) }
@@ -158,11 +174,16 @@ internal class SelectionHaloWindow(
         // Drop the decorative gap before hiding a wheel that still fits clear of every control.
         val spaced = fit(margin)
         val flush = fit(0)
+        // A visible icon over the source popup loses its tap to the popup on Android 13+.
+        // Fit the full wheel at a smaller size before resorting to touch pass-through.
+        // A wide chat selection can put a visible icon over an input hole. Use the existing
+        // compact controls in a free area before relying on regional pass-through.
+        val compact = Build.VERSION.SDK_INT < 33 || allowCompactPlacement
+        val minimumSize = HaloUi.dp(root.context, if (compact) 180 else RadialMenuView.MIN_WHEEL_DP)
         val next = spaced?.takeIf { it.width() == preferredSize }
             ?: flush?.takeIf { it.width() == preferredSize }
-            ?: if (Build.VERSION.SDK_INT < 33) listOfNotNull(spaced, flush)
-                .filter { it.width() >= minOf(preferredSize, HaloUi.dp(root.context, 180)) }
-                .maxByOrNull { it.width() } else null
+            ?: listOfNotNull(spaced, flush).filter { it.width() >= minOf(preferredSize, minimumSize) }
+                .maxByOrNull { it.width() }
         if (next == null) {
             // Older systems cannot exclude individual controls from the window's touch region.
             placementBlocked = Build.VERSION.SDK_INT < 33
@@ -172,19 +193,24 @@ internal class SelectionHaloWindow(
         // The whole window, including transparent padding, must leave the handles touchable.
         frame = next
         size = frame.width()
+        applyBoundedLayout()
+        updateVisibility()
+    }
+
+    private fun applyBoundedLayout() {
         params.width = size
         params.height = size
-        if (menu.layoutParams.width != size || menu.layoutParams.height != size) {
+        val layout = menu.layoutParams as FrameLayout.LayoutParams
+        if (layout.width != size || layout.height != size || layout.leftMargin != 0 || layout.topMargin != 0) {
             menu.layoutParams = FrameLayout.LayoutParams(size, size)
         }
         params.x = frame.left - screen.left
         params.y = frame.top - screen.top
         if (root.isAttachedToWindow) manager.updateViewLayout(root, params)
-        updateVisibility()
     }
 
     private fun updateTouchableRegion() {
-        if (Build.VERSION.SDK_INT < 33) return
+        if (Build.VERSION.SDK_INT < 33 || root.width == 0 || root.height == 0) return
         val surface = root.rootSurfaceControl ?: return
         // An explicit full region avoids Android 15's null-reset crash when a window is removed.
         val region = Region(0, 0, root.width, root.height)
@@ -201,7 +227,7 @@ internal class SelectionHaloWindow(
     }
 
     fun updateSelectionMenu(visible: Boolean, settled: Boolean = false) {
-        if (expanded) return
+        if (expanded || boundedActionPress) return
         if (!visible) {
             menuWasHidden = true
             setSelectionMoving(true)
@@ -275,11 +301,41 @@ internal class SelectionHaloWindow(
         if (root.isAttachedToWindow) manager.updateViewLayout(root, params)
     }
 
+    /** Return touches outside the wheel to the source while an already chosen action waits. */
+    fun releaseInteractionSurface() {
+        if (!expanded) return
+        expanded = false
+        root.removeCallbacks(heldBackdrop)
+        pressPoint = null
+        unbindBackdrop?.invoke()
+        unbindBackdrop = null
+        backdropShown = false
+        root.background = null
+        params.flags = (params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND.inv() and
+            WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()) or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        params.dimAmount = 0f
+        if (Build.VERSION.SDK_INT >= 31) params.blurBehindRadius = 0
+
+        // A first touch in blank space may have moved the wheel within the full-screen surface.
+        val maxLeft = (screen.right - size).coerceAtLeast(screen.left)
+        val maxTop = (screen.bottom - size).coerceAtLeast(screen.top)
+        frame.offsetTo((frame.left + menu.translationX.roundToInt()).coerceIn(screen.left, maxLeft),
+            (frame.top + menu.translationY.roundToInt()).coerceIn(screen.top, maxTop))
+        menu.translationX = 0f
+        menu.translationY = 0f
+        applyBoundedLayout()
+        updateProtectedAreas(protectedAreas)
+    }
+
+    private fun showGestureBackdrop() {
+        if (boundedActionPress) expand() else showBackdrop()
+    }
+
     private fun showBackdrop() {
         if (!expanded || backdropShown) return
         backdropShown = true
         params.flags = params.flags or WindowManager.LayoutParams.FLAG_DIM_BEHIND
         params.dimAmount = HaloAppearance.dimAmount(root.context, standardDim)
-        HaloAppearance.bindBackdrop(root, params) { manager.updateViewLayout(root, it) }
+        unbindBackdrop = HaloAppearance.bindBackdrop(root, params) { manager.updateViewLayout(root, it) }
     }
 }

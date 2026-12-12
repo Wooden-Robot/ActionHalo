@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -13,7 +14,7 @@ import android.widget.Toast
 open class HaloActivity : Activity() {
     companion object { const val EXTRA_DEMO_TEXT = "com.actionhalo.android.DEMO_TEXT" }
     private var copyHeld = false
-    private var heldMenu: RadialMenuView? = null
+    private var activeMenu: RadialMenuView? = null
     private val expireCopy = Runnable { if (copyHeld) finish() }
     protected open val sourcePackage: String? get() = callingActivity?.packageName?.takeUnless { it == packageName }
 
@@ -74,13 +75,13 @@ open class HaloActivity : Activity() {
                     if (HaloAppearance.keepAfterCopy(this@HaloActivity, action)) {
                         if (!copyHeld) window.decorView.postDelayed(expireCopy, HaloAppearance.COPY_SESSION_MS)
                         copyHeld = true
-                        heldMenu = this
                         beginInteractionSession()
                         showActionFeedback(R.string.action_copied)
                     } else finish()
                 } else beginInteractionSession()
             }
         }
+        activeMenu = menu
         SourceAppControls.bind(menu, sourcePackage, close = ::finish)
         menu.bindTouchSurface(root)
         val preferredSize = HaloUi.dp(this, HaloAppearance.menuSizeDp(this))
@@ -90,9 +91,24 @@ open class HaloActivity : Activity() {
         setContentView(root)
         HaloUi.applyInsets(this, root)
         if (android.os.Build.VERSION.SDK_INT >= 33) {
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { finish() }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { handleBack() }
         }
         menu.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // A touch-opened panel has no focused child to receive the first hardware key.
+        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) activeMenu?.let { return it.dispatchKeyEvent(event) }
+        return super.dispatchKeyEvent(event)
+    }
+
+    // Android 13+ uses the platform callback in showHalo. Older releases call this method.
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @Deprecated("Legacy back dispatch for Android 8–12")
+    override fun onBackPressed() = handleBack()
+
+    private fun handleBack() {
+        if (activeMenu?.hideInlinePanel() != true) finish()
     }
 
     override fun onStop() {
@@ -102,8 +118,8 @@ open class HaloActivity : Activity() {
 
     override fun onDestroy() {
         window.decorView.removeCallbacks(expireCopy)
-        heldMenu?.apply { selectedText = ""; onActionSelected = null; onDismiss = null }
-        heldMenu = null
+        activeMenu?.apply { selectedText = ""; onActionSelected = null; onDismiss = null }
+        activeMenu = null
         super.onDestroy()
     }
 }

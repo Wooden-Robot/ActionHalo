@@ -5,7 +5,7 @@
     <string name="telegram_copy_popup_ready">服务已连接 · 识别选文菜单后自动显示圆环</string>
     <string name="telegram_copy_consent_title">选中 Telegram 文字后显示圆环？</string>
     <string name="telegram_copy_consent_body">ActionHalo 会通过无障碍权限识别 Telegram 的选文菜单。首次识别到可用复制菜单即显示圆环，无需先调整选区，选文手柄仍可调整。只有主动将 Telegram 设为按钮模式时，才显示「打开圆环」按钮。显示按钮或圆环时不会复制或读取文字；只有你选择操作后，才会让 Telegram 复制所选文字，再临时读取并执行你选的操作。其他提示暂时打断时，会保留待执行操作，你可以继续或取消。\n\n只检查选文菜单控件，不扫描或保存聊天正文，不在后台监听剪贴板。文字仅在本机临时处理，只会交给你所选操作对应的应用或网站。\n\n此功能为可选项，取决于 Telegram 和系统是否提供复制控件。你可以随时关闭，下拉快捷按钮无需无障碍权限。</string>
-    <string name="clipboard_entry_body">识别到 Telegram 等应用的复制菜单后直接显示圆环，选文手柄仍可调整。选择动作后才复制并执行；也可正常复制后使用下拉快捷面板中的「复制后圆环」。</string>
+    <string name="clipboard_entry_body">在 Telegram 等其他支持的应用中，选择动作后才可能请求复制。若只看到「打开圆环」按钮，可在「应用与规则」调整触发方式。也可以手动复制后，在下拉快捷面板点「复制后圆环」。</string>
     <string name="clipboard_add_tile">添加快捷按钮</string>
     <string name="clipboard_use_text">使用已复制文字</string>
     <string name="clipboard_tile_label">复制后圆环</string>

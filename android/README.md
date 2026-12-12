@@ -1,12 +1,127 @@
 # ActionHalo for Android
 
-ActionHalo 的原生 Android 版（当前版本 0.11.22），支持 **Android 8.0 / API 26 及以上**。使用 Kotlin 和原生 Android View，保留圆环的「点击执行」与「按住、滑动、松开执行」交互。
+ActionHalo 的原生 Android 版（当前版本 0.11.34），支持 **Android 8.0 / API 26 及以上**。使用 Kotlin 和原生 Android View，保留圆环的「点击执行」与「按住、滑动、松开执行」交互。
 
 统一提供 **Android 8.0 及以上通用 APK**，包括 vivo X200s 在内的设备无需再区分安装包架构。0.8.1 已移除浮窗翻译、ML Kit 和架构相关原生库，按架构拆包不再节省体积，因此取消分架构产物。圆环按实际窗口尺寸和屏幕密度适配，新系统 API 按版本判断并保留旧系统路径。`targetSdk 36` 不代表最低需要 Android 16，最低安装版本由 `minSdk 26` 决定，见 [Android 版本兼容规则](https://developer.android.com/guide/topics/manifest/uses-sdk-element)。
 
 通用打包不等于所有品牌和所有应用的自动弹出均已验证。跨版本模拟器回归和跳过项见[兼容回归记录](diagnostics/compatibility-regression.md)；不同厂商的无障碍、后台管理和选文菜单差异需要真机验证。保留系统选文菜单、分享和剪贴板快捷磁贴入口，兼容边界见下文「自动模式与兼容范围」。
 
 **0.9.0** 完成十项使用体验优化：按应用设置触发方式和固定动作组合；键盘避让及左右手初始位置；首页恢复入口与圆环内失败重试；配置备份；固定在外观页面上方的实时预览；动作指定打开方式；临时暂停快捷磁贴；编辑选文；删除、批量关闭和重置的短时撤销。仍提供 Android 8+ 单一通用 APK。见 [0.9.0 实现与验证](diagnostics/experience-0.9.0.md)。
+
+### 0.11.34 在微信原菜单点一次「复制」
+
+微信里选好文字，点圆环中的搜索或翻译。若已授权且微信提供可核验的选中片段，ActionHalo 直接使用该片段。否则会立即提示你在**微信原菜单**点「复制」。识别到本次复制的新文字后，自动执行刚才选择的动作。无需重新打开圆环。微信未提供足够的复制信息时，可点「我已复制」核对后继续。
+
+微信菜单兼容现已停止代点按钮、调用微信的复制命令和清除微信选区。无需增加权限或重新设置。已开启「通用选文菜单兼容」时，诊断报告显示 `wechat_selection_menu_effective=true`，无需单独开启微信选项。
+
+切换应用、重新选词、滚动聊天、取消或等待超时会中止当前请求。不会把旧剪贴板或标记为敏感的内容用于搜索、翻译。你可以在[首页](diagnostics/wechat/home.png)点「微信选文设置」查看触发方式。
+
+**验证范围**　79 项 Android 单元测试和 14 项 Android 16 模拟器测试通过。收紧触摸与剪贴板的时间判断后，复测了其中 7 项，覆盖菜单保留、立即关闭、点击通知缺失和旧剪贴板等场景。已验证从 0.11.33 覆盖升级。交互测试使用本地聊天样本和本地接收页，尚未在 vivo 真机的微信客户端验证。
+
+下方各版本记录保留当时的行为。微信复制流程以 0.11.34 的说明为准。
+
+### 0.11.33 微信菜单还在，点搜索却提示手动复制
+
+如果「通用选文菜单兼容」已开启，微信已经包含在内。诊断报告中的 `wechat_selection_menu_enabled=false` 只表示没有单独授权微信。请看新加的 `wechat_selection_menu_effective` 判断当前设置是否允许使用微信菜单，服务连接状态另列。
+
+选中文字后直接点圆环里的搜索或翻译。能核验选文或原复制命令时，动作立即执行。只有读取失败时，ActionHalo 才移开圆环，给微信原菜单最长约 1.35 秒恢复时间，再显示带「取消」的等待提示。约 2.5 秒后仍无法核验时，会提示手动复制。滑动聊天或改变选区会取消先前的请求。
+
+如果原菜单的按钮列表暂时缺项，ActionHalo 还会检查同一按钮中的图标和文字。只有能核对当前的「复制」文字、原控件和窗口时才会使用它。自动复制可能覆盖剪贴板。不会根据屏幕坐标猜测按钮，也无需截屏权限。
+
+在「故障诊断」的导出报告中，`wechat_copy_fallback` 保留最近一次转入手动复制时的菜单状态、按钮核验结果和节点拒绝原因，下一次从微信菜单点选动作或重置诊断时清除。只记录固定状态，不保存选文或按钮文字。
+
+**验证范围**　0.11.33 通过 78 项单元测试。Android 11 和 Android 16 模拟器分别通过 16 项和 29 项检查，两者均验证了从 0.11.32 覆盖升级。测试使用本地聊天样本和本地搜索接收页，尚未在 vivo 真机的微信客户端验证。
+
+### 0.11.32 在首页设置微信选文
+
+1. 打开 ActionHalo，在[首页](diagnostics/wechat/home.png)点「微信选文设置」。在「触发与权限」顶部也有同名入口。即使应用列表搜索不到微信，也能直接设置。
+2. 在[微信选文设置](diagnostics/wechat/settings.png)中选择「选中文字后自动弹出圆环」。如果页面提示菜单兼容未开启，点「仅为微信开启选文菜单兼容」并确认。若已显示「通用选文菜单兼容」开启，微信已经包含在内。最后点「保存」。
+3. 按提示启用 ActionHalo 无障碍服务。希望搜索或翻译时优先直接取词，可在首页打开「默认自动弹出圆环」并同意读取选文。单独设置微信自动弹出后，可以关闭默认开关。
+4. 在微信里长按文字消息，调整选区后直接点搜索或翻译。若微信不公开选区，ActionHalo 会尝试已核验的复制命令，可能覆盖剪贴板。若两种方式都不可用，按提示手动复制并核对内容。
+
+**看见圆环后仍提示手动复制**　先看微信设置页是否显示「尚未允许读取选文」。菜单兼容和直接读取选文是两项独立选择。已授权时，如果长按由微信气泡上报、选区由气泡内的文字控件上报，点动作时会再核对两者的关系和当前范围。确认后直接使用选中片段。相邻消息重复上报同一范围也不会接手上一次长按。
+
+原菜单轻微移动时，只有同一消息、选区和复制按钮都能核对才继续。位置变化明显时会重新显示菜单，让用户再次选择。选区占用较大时，优先在空白位置放紧凑按钮，避免点到下方的聊天内容。两次读取失败后切回时会恢复「重新读取文字」按钮，自动读取次数保持不变。
+
+如果仍无响应，请在复现后打开「故障诊断」，查看「最近的选文菜单状态」。下方的 Telegram 点击次数不统计微信。无需提供聊天内容。
+
+**验证范围**　0.11.32 通过 78 项单元测试。Android 11 和 Android 16 模拟器分别通过 35 项和 26 项检查，并在 Android 16 上验证了从 0.11.31 覆盖升级。选文和搜索测试使用本地聊天样本和本地搜索接收页，尚未在真实微信客户端验证。
+
+### 0.11.31 微信快速选词、连续改选和单独授权
+
+**微信怎么开启**
+
+1. 在 ActionHalo 首页点「应用与规则」，搜索「微信」或 `com.tencent.mm`。进入微信，把「触发方式」设为「选中文字后自动弹出圆环」。
+2. 点「仅为微信开启选文菜单兼容」，确认后点「保存」。若系统提示开启无障碍服务，选择 ActionHalo 并开启。也可以从「触发与权限 → 管理无障碍权限」进入。无需截屏权限。
+3. 想让搜索和翻译优先使用当前选区，可以在首页打开「默认自动弹出圆环」，阅读说明后点「同意并继续」。如果只想在微信自动弹出，授权后可关掉这个默认开关，微信的独立自动规则仍然生效。
+4. 回微信长按一条文字消息，拖手柄选好片段，再点圆环里的搜索或翻译。能直接读取选区时不会改动剪贴板。使用微信的复制命令时会覆盖剪贴板。
+
+已有「通用选文菜单兼容」授权的用户会看到覆盖范围说明，可以直接使用。若想缩小范围，先在「触发与权限」关闭通用开关，再到微信规则确认独立开关已开启。微信开关默认关闭，备份不会开启它。
+
+- **快速点搜索或翻译**　已授权读取选文时，点圆环后才出现的首个选区也有机会直接执行。必须能确认仍是同一次长按、同一条消息和同一菜单，选区稳定后还会再次核对。等待中再次改选或滚动会取消旧动作。
+- **连续选词**　拖动手柄后，即使只收到普通内容变化通知，也会复核原消息的实时选区。手动关环后可以重新长按同一个词，重复通知不会自行重开圆环。
+- **等待复制**　原应用写入稍慢时，操作窗口仅在有焦点且来源有效时短暂复查剪贴板时间等信息，发现新内容就继续处理。不会在后台监听或反复点复制。
+- **手动兜底**　如果应用没有提供可核实的选区或复制命令，按提示点原菜单的「复制」。能确认点击了原按钮时会直接进入文字核对，否则再点「我已复制」。核对后仍须点动作名称确认。旧内容和标记为敏感的内容不会进入核对页。
+
+**验证范围**　0.11.31 通过 77 项单元测试。Android 11 模拟器通过 31 项检查，覆盖选词、手动核对、微信授权、普通应用隔离和 Telegram 回归，并验证了从 0.11.30 覆盖安装。Android 16 模拟器通过 11 项检查，包括晚到选区和连续改选。测试使用本地聊天样本，尚未在真实微信或 Telegram 客户端验证。
+
+### 0.11.30 微信选好文字后直接执行搜索或翻译
+
+开启无障碍服务，在「应用与规则 → 微信」启用「选中文字后自动弹出圆环」。如果微信只显示自己的选文菜单，可打开「通用选文菜单兼容」。这个开关对所有支持的应用生效。更新保留已有的触发方式和授权选择。
+
+- **直接取词**　点搜索或翻译时，即使「复制」按钮可见，也优先使用已授权且能核实的当前选区。此时原剪贴板保持不变。
+- **自动换一种方式**　读不到选区时，检查原消息或菜单锚点的复制操作，再核验原弹窗里的「复制」按钮。这条路径可能覆盖剪贴板。若控件明确拒绝执行，会尝试其他可核验的方式。已经接受的命令不会因为写入延迟而重复点击。直接点「复制」仍优先用原菜单。
+- **随时取消**　等待原菜单恢复超过约 400 毫秒时，在有空间的位置显示「正在获取选中文字…」和「取消」。如果约 2.5 秒后仍无法核实复制操作，按提示手动复制。切换选区、滑动聊天或取消后，旧请求不会继续执行。
+- **滚动判断**　同一列表短时间内连续的小幅滚动会累计位移。手指来回轻抖不累计行程。等待取词期间，来源页面一旦滚动就取消请求。
+- **敏感内容**　对原应用已标记为敏感的剪贴板内容，ActionHalo 不提供预览、搜索、翻译或复制后再次打开圆环。原应用的复制和粘贴仍可使用。
+
+没有新增权限，不截图，也不根据旧坐标点击。测试使用独立的本地聊天应用样本。实际可用性取决于微信、Telegram 和手机系统公开的选区和操作。
+
+在 Android 11 模拟器里，让菜单按钮拒绝点击，随后由原消息提供复制操作。0.11.29 点一次圆环后剪贴板仍是旧样本。原地升级到 0.11.30，重复相同点击后，菜单关闭，粘贴结果与选中片段完全一致。另一个翻译样本中，原菜单会复制整段文字，0.11.30 只把选中的「🚀 café」交给本地测试目标，剪贴板保持原样。尚未在真实微信客户端验证。
+
+### 0.11.29 微信隐藏菜单文字时直接执行
+
+开启「通用选文菜单兼容」后，在微信中选中文字，直接点圆环的搜索、翻译或复制。若原来的「复制」按钮从菜单列表中消失，ActionHalo 会检查同一按钮里的文字、点击提示和补充说明。若菜单已无法核实，还会检查原消息或菜单锚点是否提供可用的选区或明确标为「复制」的操作。只在点选动作后请求复制，可能覆盖剪贴板。
+
+这次没有新增权限。ActionHalo 不截图，也不会按记住的位置点击。滑动聊天、切换消息或发现「复制链接」等冲突信息时，不会按旧提示执行。若微信没有提供可读选区，也无法确认复制操作，仍需手动复制。
+
+在 Android 11 模拟器上，使用同一段固定文字，让原按钮只保留「复制」提示。点一次圆环复制，0.11.28 没有写入选中片段。原地升级到 0.11.29 后，原菜单关闭，粘贴结果与选中片段一致。这个对照用的是本地聊天样本，尚未在真实微信客户端验证。
+
+### 0.11.28 微信选文后直接点圆环动作
+
+选好文字后，直接点圆环上的搜索、翻译或复制。无需先点微信菜单中的「复制」。在「触发与权限」中，允许读取选区可以直接使用当前选中的片段。开启「通用选文菜单兼容」后，也能使用原应用提供的复制功能。
+
+如果菜单暂时隐藏了文字，ActionHalo 会重新核对原按钮，并给原菜单约 2.5 秒恢复时间。原消息仍提供选区时，移动手柄后点动作会使用最新范围。换消息或滑动聊天列表会取消之前的请求。
+
+若既没有可读选区，也无法核验原应用的复制操作，才需要手动复制。单纯复制时，在原菜单点一次「复制」即可完成。需要搜索、翻译或复制后保留圆环时，按提示点「我已复制」并核对文字后继续。
+
+在 Android 11 模拟器的同一聊天样本中，弹窗隐藏文字但原按钮仍能单独核实时，0.11.27 会要求手动复制。原地升级到 0.11.28 后，点一次圆环即可复制，粘贴结果与选中片段一致。Android 11 和 16 均通过了模拟选文和操作测试，尚未用真实微信客户端验证。
+
+### 0.11.27 微信选文触发与聊天中的连续选词
+
+要在微信选中文字后自动弹出圆环，请开启 ActionHalo 无障碍服务。在「应用与规则 → 微信 → 触发方式」选择「选中文字后自动弹出圆环」并保存。之前选过「显示『打开圆环』按钮」的用户，更新后仍会保留按钮模式。
+
+微信能提供可读选区，且已授权读取选文时，长按选中即可触发，无需再拖动手柄。若微信只显示「复制、转发、收藏」等菜单，请在微信规则页或「触发与权限」中开启「通用选文菜单兼容」。该设置对所有支持的应用生效。识别到可用的复制菜单后，圆环会按触发方式出现，原菜单仍可使用。只有点选动作后才会请求复制。
+
+若出现手动复制提示，点微信菜单中的「复制」，再点「我已复制」，核对文字后继续。直接取消不会执行动作。若微信未提供可读选区，也未提供可识别的复制菜单，可手动复制后使用快捷面板里的「复制后圆环」。
+
+如果圆环打开时能读到文字，点动作时只剩原选区位置，且无法通过已核验的菜单取词，圆环会在原控件和范围仍可确认时显示刚才选中的片段。确认后才继续。若选区失效，请重新选择，或手动复制后用快捷面板里的「复制后圆环」。
+
+在聊天列表中滑动会收起旧入口。按住动作时换词或换消息，松手不会对新内容执行原动作。重新点选即可。菜单和选词手柄的区域仍交给原应用，空间允许时圆环会缩小避开它们。
+
+验证范围为 Android 11 和 16 模拟器中的固定样本。Android 11 还验证了签名包从 0.11.26 覆盖升级、自动弹环和复制结果。微信客户端在不同手机上提供的选区和菜单可能不同，尚待真机验证。
+
+### 0.11.25 修复点圆环后搜索未启动
+
+点圆环后，如果微信等应用自己的全屏窗口短暂遮住选文菜单，原菜单恢复时会继续执行刚选的动作。长按时暂时隐藏的文字控件恢复可见后，也能提供当前选文。菜单列表遗漏「复制」时，ActionHalo 可以直接核验原按钮现在的标签。
+
+### 0.11.24 在点选动作时取词
+
+长按后可以继续使用原菜单。点圆环动作时，如果菜单暂时隐藏了复制按钮，ActionHalo 可请求原文字控件执行 Android 的「复制」。已启用原生选文读取时，还可使用原控件或菜单所关联控件上的当前选区，只取选中的片段。
+
+### 0.11.23 聊天选文后执行圆环动作
+
+点「百度搜索」或「翻译」时，同一应用的选区手柄可以停留在复制菜单旁边。菜单通过无障碍描述标记「复制」时，圆环也能识别原按钮。若原生选文暂时读不到，ActionHalo 可通过已识别的原菜单复制，并在文字与当前操作开始前的选文逐字相同时继续。
 
 ### 0.11.22 应用规则、外观预览与撤销
 
@@ -223,12 +338,22 @@ Android 8–12L / API 26–32 保留原有整体避让与空间不足时隐藏�
 
 1. 安装 APK，打开 ActionHalo。首页可以输入文字，点击「呼出圆环」体验。
 2. 在支持的应用中长按选中文字，在系统选文菜单（可能位于「更多」中）选择 **ActionHalo**。也可以选择 **分享 → ActionHalo**。
-3. 点击圆环图标可执行操作，首次点选不会移动圆环。每次打开后，第一次非分页触摸落在圆环内时保持原位，可直接点选或滑动；落在圆环外空白处时才把中心移到按下点，围绕该点滑动选择，松手执行，移回中心松手取消。后续触摸保持圆环位置固定，点击中心或圆环外缘再往外 32 dp 以外的空白处即可关闭；按住时超出外缘 32 dp 会取消高亮，松手关闭且不执行；滑回范围内可继续选择。重新打开后可再次首次定位。
-4. 如需自动弹出，进入「触发与权限」开启该选项、阅读并同意权限说明，然后在系统无障碍设置中启用 **ActionHalo**。只有应用开关、同意状态和系统服务都开启才会监听选区。目标应用只公开选文菜单、未公开选区时，可另行开启下文的「通用选文菜单兼容」。
+3. 在同一个可见扇区内按下并松开即可执行。轻点圆心文字会关闭圆环，轻点扇区之间的缝隙也不会执行动作。每次打开后，第一次非分页触摸落在圆环内时保持原位，可直接点选或滑动；落在圆环外空白处时才把中心移到按下点，围绕该点滑动选择，松手执行，移回中心松手取消。后续触摸保持圆环位置固定，轻点圆心或外圈空白即可关闭。主动滑动时，外缘有 32 dp 容错范围，滑出后高亮消失，松手即取消，滑回可继续选择。重新打开后可再次首次定位。
+4. 如需自动弹出，进入「触发与权限」开启该选项、阅读并同意权限说明，然后在系统无障碍设置中启用 **ActionHalo**。只有应用开关、同意状态和系统服务都开启才会监听选区。目标应用只公开选文菜单、未公开选区时，可单独为微信开启菜单兼容，也可开启下文的「通用选文菜单兼容」。
 
-GTA 模式的选文/分享界面和自动弹出统一使用原生背景模糊、灰绿薄雾、上下渐变和径向暗角；背景柔化而圆环与文字保持清晰。Android 12+ 且系统允许时启用实时模糊，模糊启用时降低调暗强度；旧系统、不支持的设备或省电模式关闭模糊时自动保留较深的遮罩。初次显示时，自动选文圆环尽量避开选区首尾字符与手柄；应用不提供字符坐标时按控件位置避让。Telegram/通用菜单入口按已核对的复制菜单位置避让，手动入口居中显示。普通/GTA 模式在全部入口共用所选的 320、360、400、440 或 480 dp 尺寸上限（默认 400 dp）与相同圆环外径，初始布局按可用屏幕短边缩小，留出系统栏及 8 dp 边距；关闭 GTA 不再改变圆环大小。自动入口初次仅在圆环窗口内接收触摸，周围触摸交给原应用，可继续调整选区；触摸圆环后展开完整操作层。手动入口直接使用完整操作层。两种模式均保持：每次打开后，首次非分页触摸在圆环内保持原位，仅在圆环外空白处按下时整体移到手指位置，大小不变；该次触摸后，后续触摸、翻页、手势取消和操作失败重试均保持该中心，点击中心可关闭。边缘起手时部分圆环可能超出屏幕，向屏幕内滑动仍可选择。分页按钮保留原位点击行为。圆环外缘另留 32 dp 缓冲，缓冲内可继续选择；手指超出此范围时取消高亮，松手关闭且不执行操作，不论起手位置、滑动幅度或历史采样。按住滑回有效范围后恢复方向选择。完整操作层内的触摸不传给原应用，关闭后恢复正常操作。背景遮罩可在「圆环外观与触感」设为 0–80%，设为 0 时 GTA 暗角也完全透明；首次未设置时保留原有模式默认值。背景效果不截取其他应用画面；0% 遮罩只取消调暗与雾层，GTA 的原生模糊继续保留。
+分屏或小窗下，菜单可用短边小于 300 dp 时会改用紧凑布局，每页最多显示 2 或 4 个动作。空间恢复后，菜单会继续用你设置的每页数量。靠近屏幕边缘时，点 **⋮** 会把快捷设置移到屏幕内，返回后圆环回到原位。
 
-GTA 视觉与交互参照桌面源码：半透明黑色分区、带黑色柔影的白色图标、内侧 `01` 槽位编号；选中分区立即亮白并发光、图标放大 1.22 倍，中心显示重字动作名称与等宽 `SLOT 01 READY`。Android 12+ 的模糊由系统合成器实时处理，不做跨应用截图或应用内逐帧模糊；Android 8–11 保留薄雾和暗角回退。普通/GTA 模式都按圆环中心到手指的方向选择，中心保留 16 dp 死区，不必在外圈内触摸，最远可到圆环外缘以外 32 dp。滑动过程中不执行，松手才执行一次；回到中心取消，GTA 扇区缝隙不执行。第二根手指加入或系统取消手势时也不会触发动作。
+想减少某个应用里的打扰，在自动弹出的圆环上点 **⋮ → 选词后只显示「打开圆环」按钮**。下次选中文字时，点按钮才会展开圆环。原来的动作和顺序都会保留。
+
+想改回自动弹出，点按钮打开圆环，再点 **⋮**。如果默认选文或菜单兼容设置已支持自动展开，选择「跟随全局设置（自动展开）」。否则，可以选择「为此应用单独开启自动展开」。独立设置的应用不受首页默认开关控制。要取消例外，在「应用与规则」里将该应用的「触发方式」改为「跟随全局设置」。
+
+如果还想让动作和排列顺序都跟随全局设置，在「应用与规则」中选择应用，点 **重置规则** 预览，再点 **保存**。点 **取消** 会保留原来的规则。
+
+只想暂时安静，可以暂停到离开此应用，或暂停 10 分钟。提前恢复时，在「应用与规则」中选择该应用，或在能识别来源的手动圆环中点 **⋮ → 结束此应用的临时暂停**。长期停用需要确认，手动入口仍然可用。
+
+GTA 模式的选文/分享界面和自动弹出统一使用原生背景模糊、灰绿薄雾、上下渐变和径向暗角；背景柔化而圆环与文字保持清晰。Android 12+ 且系统允许时启用实时模糊，模糊启用时降低调暗强度；旧系统、不支持的设备或省电模式关闭模糊时自动保留较深的遮罩。初次显示时，自动选文圆环尽量避开选区首尾字符与手柄；应用不提供字符坐标时按控件位置避让。Telegram/通用菜单入口按已核对的复制菜单位置避让，手动入口居中显示。普通/GTA 模式在全部入口共用所选的 320、360、400、440 或 480 dp 尺寸上限（默认 400 dp）与相同圆环外径，初始布局按可用屏幕短边缩小，留出系统栏及 8 dp 边距；关闭 GTA 不再改变圆环大小。自动入口初次仅在圆环窗口内接收触摸，周围触摸交给原应用，可继续调整选区；触摸圆环后展开完整操作层。手动入口直接使用完整操作层。两种模式均保持：每次打开后，首次非分页触摸在圆环内保持原位，仅在圆环外空白处按下时整体移到手指位置，大小不变；该次触摸后，后续触摸、翻页、手势取消和操作失败重试均保持该中心，点击中心可关闭。边缘起手时部分圆环可能超出屏幕，向屏幕内滑动仍可选择。分页按钮保留原位点击行为。按住滑动时，圆环外缘另留 32 dp 缓冲，缓冲内可继续选择。手指超出此范围时取消高亮，松手关闭且不执行操作，不论起手位置、滑动幅度或历史采样。按住滑回有效范围后恢复方向选择。完整操作层内的触摸不传给原应用，关闭后恢复正常操作。背景遮罩可在「圆环外观与触感」设为 0–80%，设为 0 时 GTA 暗角也完全透明；首次未设置时保留原有模式默认值。背景效果不截取其他应用画面；0% 遮罩只取消调暗与雾层，GTA 的原生模糊继续保留。
+
+GTA 视觉与交互参照桌面源码：半透明黑色分区、带黑色柔影的白色图标、内侧 `01` 槽位编号；选中分区立即亮白并发光、图标放大 1.22 倍，圆心会显示动作名和对应的操作提示，例如「松手执行」。复制成功或操作失败后，滑到另一个动作即可看到新的动作名。Android 12+ 的模糊由系统合成器实时处理，不做跨应用截图或应用内逐帧模糊；Android 8–11 保留薄雾和暗角回退。普通/GTA 模式都支持按住后滑动选择。滑动时按手指相对圆心的方向选动作，中心有 16 dp 取消区，外侧容错延伸至圆环外缘以外 32 dp。滑动过程中不执行，松手才执行一次；回到中心取消，GTA 扇区缝隙不执行。第二根手指加入或系统取消手势时也不会触发动作。
 
 默认操作：复制、Google 搜索、Google 翻译、打开链接、分享、百度搜索、豆瓣搜索。翻译打开 Google 翻译网页，默认目标语言随应用语言选择中文或英文。
 
@@ -249,7 +374,7 @@ https://zh.wikipedia.org/w/index.php?search={text}
 
 选中文字会作为 URL 参数编码。新建操作默认启用，超过一页的操作进入后续页面，不会挤掉现有操作。
 
-在「操作管理」长按操作行或右侧「⋮」，拖到目标位置后松手即可排序；拖动到屏幕上下边缘会自动滚动。拖动中仅预览位置，松手才保存；取消或拖到列表外松手会恢复原顺序。每行的「⋮」也保留「上移」「下移」，可调整全部操作（包括关闭项）的顺序；首项不能上移，末项不能下移。圆环按保存顺序显示已启用的操作。
+在「操作管理」中，搜索后可以轻点开关启用或停用动作。点搜索框右侧的 **×** 清空搜索后即可排序。长按操作行或右侧「⋮」，拖到目标位置后松手即可保存。拖到屏幕上下边缘会自动滚动，取消或拖到列表外松手会恢复原顺序。也可以点「⋮」选择「上移」「下移」调整顺序，已关闭的操作也能移动。圆环按保存顺序显示已启用的操作。
 
 Google、百度、豆瓣读书、豆瓣电影、NeoDB 书影音、NeoDB 书籍、GitHub 和自定义网站操作的「⋮」中提供「编辑操作」。可修改名称、包含 `{text}` 的 HTTP(S) 网址模板，并从 10 种矢量图标中选择；选中文字会自动编码。编辑会保留操作 ID、列表位置与启用状态，不会把关闭项重新启用。取消或保存无效输入均不改变已有数据。自定义网站仍可在「⋮ → 删除」中删除，并保留二次确认。
 
@@ -259,7 +384,7 @@ Google、百度、豆瓣读书、豆瓣电影、NeoDB 书影音、NeoDB 书籍�
 
 如果首页能显示圆环，但在浏览器里选字后只有系统选文菜单：
 
-1. 确认「触发与权限」中的「自动弹出圆环」和系统无障碍服务都已开启。
+1. 确认「触发与权限」中的「默认自动弹出圆环」和系统无障碍服务都已开启，并检查「应用与规则」中的单独设置。
 2. 进入「故障诊断」，点击「检查自动弹出」。它清零诊断计数，使用固定示例文字测试真正的无障碍浮层，与上方普通体验按钮不同。
 3. 关闭示例圆环，到目标应用长按选字，再拖动手柄调整范围，返回「故障诊断」查看「收到选文事件」、非空范围计数、最近非空范围与最近结果。这可区分服务未连接、宿主没有提供选区信息、窗口变化和系统拒绝显示。
 
@@ -280,11 +405,39 @@ Google、百度、豆瓣读书、豆瓣电影、NeoDB 书影音、NeoDB 书籍�
 - 自定义系统或侧载安装可能需要在应用信息中允许「受限制的设置」后，才能启用无障碍服务；请遵循设备上的系统提示。
 - 这一版提供文本动作，不包含 macOS 的 Shell、AppleScript、键盘快捷键注入、文件定位、跨应用剪切/粘贴或 `.actionhaloext` 包导入。处理文本入口不回写宿主选区；复制后的文本可自行粘贴。
 
+### 圆环出现了，点动作后没有打开目标页面
+
+在「故障诊断」中点「检查自动弹出」，关闭示例圆环。回到聊天窗口，用一段普通测试文字重现一次，返回「故障诊断」点「复制故障诊断」。排查时可只提供 `trigger_recent_ms_ago`、`menu_probe` 和 `telegram_recent_stages` 三行。最后一行也用于记录通用选文菜单的复制流程。
+
+| 本次操作的记录 | 可以判断的情况 |
+| --- | --- |
+| 点击时出现 `HALO_OUTSIDE_TOUCH`，没有 `HALO_ACTION_SELECTED` | 圆环未收到动作选择，先检查图标、原菜单和选词手柄的位置。 |
+| `NATIVE_REVIEW_OFFERED` | 原控件仍有相同选区，已提示核对先前选中的片段。 |
+| `NATIVE_SELECTION_LOST` | 无法再核验选区，本次操作已取消。 |
+| `MENU_SOURCE_SELECTION_READ` | 已取得原消息当前选中的文字。 |
+| `MENU_COPY_CHILD` 或 `MENU_COPY_HINT` | 已从原按钮的文字子控件或辅助提示辨认出「复制」。是否执行成功可继续查看后续记录。 |
+| `MENU_SOURCE_COPY` 或 `MENU_CUSTOM_COPY` | 正在请求原消息或菜单锚点执行标准或自定义复制操作。 |
+| `MENU_SOURCE_CHANGED` | 原消息的状态、位置或选区已变化，本次操作已取消。 |
+| `MENU_SOURCE_DECLINED` 或 `MENU_CLICK_DECLINED` | 消息或按钮拒绝执行本次复制。程序会核验其他可用方式，后续记录显示最终结果。 |
+| `MENU_WAIT_CANCELLED` | 已取消正在等待的取词操作。 |
+| `CLIP_SENSITIVE` | 原应用把剪贴板内容标为敏感。ActionHalo 不会预览或发送，仍可直接粘贴。 |
+| `MANUAL_COPY_OFFERED` | 已提示在原菜单点「复制」。微信里的搜索、翻译等操作会在识别到本次复制后自动继续。 |
+| `MANUAL_COPY_TOUCH` 或 `MANUAL_MENU_CLOSED` | 提示显示期间有一次外部触摸，或微信原菜单已关闭。两者都不能单独证明复制成功。 |
+| `MANUAL_COPY_VERIFIED` | 已核对原菜单的「复制」点击，仍需检查剪贴板是否有本次写入的新文字。 |
+| `COPY_ACTION_FAILED` 或 `CLIP_NOT_FRESH` | 复制命令未成功，或无法确认文字来自本次复制。可先在原应用里手动复制，再使用「复制后圆环」。 |
+| `ACTION_DISPATCHED` | 已发出动作请求。目标应用是否实际打开、网页是否加载完成仍需分别确认。 |
+
 ### 通用选文菜单兼容
 
 0.7.0 新增独立的「通用选文菜单兼容」开关，新安装及升级均默认关闭，不自动扩大原有 Telegram 开关的范围。首页开启并同意说明后，系统无障碍服务已授权时即可使用；普通自动选区、Telegram 菜单和通用菜单可以分别开关。
 
-此入口识别前台应用提供的标准或已支持的自定义选文菜单及其真实复制控件，检测阶段不读取正文。首次识别到经过核对的复制菜单即可显示圆环，无需先拖动手柄。只有长按提示而没有有效选区事件时，原生入口仍会让菜单兼容处理。主动为应用设置「按钮模式」时，才显示「打开圆环」按钮。显示按钮或圆环均不复制、不读取文字；用户选定动作后才请求宿主复制准确选文，在可见且取得焦点的操作浮层中核对本次剪贴板，再执行动作。沿用限时等待、原来源核验、取消及旧剪贴板拒绝逻辑。
+此入口识别前台应用提供的标准或已支持的自定义选文菜单及其真实复制控件，检测阶段不读取正文。首次识别到经过核对的复制菜单即可显示圆环，无需先拖动手柄。只有长按提示而没有有效选区事件时，原生入口仍会让菜单兼容处理。主动为应用设置「按钮模式」时，才显示「打开圆环」按钮。显示按钮或圆环均不复制、不读取文字。需要使用剪贴板时，ActionHalo 在可见且取得焦点的操作浮层中核对本次复制的文字。
+
+**微信**　点圆环中的动作后，能读取已授权的实时选文时直接使用。否则请按提示点微信原菜单的「复制」。若菜单关闭时没有上报点击，ActionHalo 会结合触摸时间、同一菜单的关闭时间、前台应用和新写入的纯文本判断。这种判断无法完全确认文字来源。未自动继续且提示仍在时，再点「我已复制」核对文字。
+
+**其他支持的应用**　用户选定动作后，ActionHalo 可以请求应用执行已核实的复制命令。若出现手动复制提示，请先点原菜单的「复制」。未自动进入核对页面时点「我已复制」，核对全文后继续。
+
+原应用在复制命令执行期间写入选文时，搜索会直接打开。若稍后才写入，ActionHalo 会等最多 1 秒，必要时显示全文供确认。若 Android 已提供原生选文，可等到 3 秒；只有这次复制的纯文本与原选文逐字相同，才会继续执行。
 
 识别范围限于前台应用的同包子菜单窗口：标准容器 `android:id/floating_popup_container`，或 0.11.8 增加的完整复制命令组合。不扫描主页面或聊天正文、不做截图识字，也不监听后台剪贴板。没有独立子窗口、没有公开复制控件、无法核对来源或不符合已支持命令组合的菜单仍可能无法识别；不能仅因为看见「复制」字样就保证可用。X、其他真实应用及 vivo 系统上的具体组合仍需实测。未识别时，可用分享入口、系统菜单中的 ActionHalo 或复制后的快捷按钮。
 
@@ -374,16 +527,16 @@ Android Studio 可直接打开本目录。调试包输出为 `app/build/outputs/
 make android-release
 ```
 
-此命令构建正式签名 APK，并运行现有 JVM 单元测试（`testDebugUnitTest`）与 release Lint；缺少签名配置时明确失败。产物为 `android/app/build/outputs/apk/release/app-release.apk`。准备 0.11.22 发布附件时，在仓库根目录执行：
+此命令构建正式签名 APK，并运行现有 JVM 单元测试（`testDebugUnitTest`）与 release Lint；缺少签名配置时明确失败。产物为 `android/app/build/outputs/apk/release/app-release.apk`。准备 0.11.34 发布附件时，在仓库根目录执行：
 
 ```bash
 mkdir -p .build
-cp android/app/build/outputs/apk/release/app-release.apk .build/ActionHalo-0.11.22-release.apk
-"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs .build/ActionHalo-0.11.22-release.apk
-(cd .build && shasum -a 256 ActionHalo-0.11.22-release.apk > ActionHalo-0.11.22-SHA256SUMS.txt)
+cp android/app/build/outputs/apk/release/app-release.apk .build/ActionHalo-0.11.34-release.apk
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs .build/ActionHalo-0.11.34-release.apk
+(cd .build && shasum -a 256 ActionHalo-0.11.34-release.apk > ActionHalo-0.11.34-SHA256SUMS.txt)
 ```
 
-发布前提交实际构建的源码，创建对应的 `android-v0.11.22` 标签，并将 APK 和 SHA-256 文件作为 `Android 0.11.22` 的附件。发布时指定 `--latest=false`，详见上方「独立版本与发布」。后续版本同步更新版本号、`versionCode`、标签及附件文件名；应用只识别已发布、非预发布版本中的匹配 APK。
+发布前提交实际构建的源码，创建对应的 `android-v0.11.34` 标签，并将 APK 和 SHA-256 文件作为 `Android 0.11.34` 的附件。发布时指定 `--latest=false`，详见上方「独立版本与发布」。后续版本同步更新版本号、`versionCode`、标签及附件文件名；应用只识别已发布、非预发布版本中的匹配 APK。
 
 **从 debug 包切换到正式版：**先在应用中导出配置备份，再卸载 debug 版，安装正式版并导入备份。两个包的应用 ID 相同、签名不同，不能直接覆盖安装。卸载会清除应用本地数据；后续使用同一正式签名且版本号有效的更新可覆盖安装。
 
@@ -436,7 +589,29 @@ Version **0.8.1** removes the floating translator, language identification and M
 
 Version 0.8.0 introduced separate Home, Actions, Appearance, Triggers, Diagnostics and About pages, five halo sizes, 0–80% dimming, shared haptics and appearance reset. These remain available. About checks public GitHub Android APK releases manually, keeps debug/release channels separate and opens downloads in the browser.
 
-Native Android 8.0+ edition, version **0.11.22**. Select text in a supported app and choose **ActionHalo** from the selection menu, or share plain text to it. The first non-pager touch keeps the wheel in place when inside it; only a first touch outside the wheel moves its center under the finger. Later touches keep the center fixed. Move around it to select and release to execute; tap or return to the center before release to dismiss. After the first non-pager touch, a stationary touch more than 32 dp beyond the visible outer edge dismisses on release. Moving more than 32 dp beyond the visible outer edge clears the action preview; releasing there closes without executing. Moving back within this limit restores selection. Reopening allows a new first-touch anchor. Home offers a text playground and navigation. Manage action toggles and custom HTTP(S) URL templates containing `{text}` under Actions. Enabled actions are no longer capped at eight: choose 6, 8, 12 or 16 per page under Appearance (default eight), with paging arrows below. Standard mode shows icons only; dragging over an action reveals its full title in the center. New custom actions are enabled and added to later pages when needed. See the [0.7.0 PC parity record](diagnostics/pc-parity-0.7.0.md).
+Native Android 8.0+ edition, version **0.11.34**. Select text in a supported app and choose **ActionHalo** from the selection menu, or share plain text to it. The first non-pager touch keeps the wheel in place when inside it; only a first touch outside the wheel moves its center under the finger. Later touches keep the center fixed. Move around it to select and release to execute; tap or return to the center before release to dismiss. A tap executes only when it starts and ends in the same visible sector. Once the wheel is anchored, tapping the center label or the blank space outside the ring dismisses it. Moving more than 32 dp beyond the visible outer edge clears the action preview; releasing there closes without executing. Moving back within this limit restores selection. Reopening allows a new first-touch anchor. Home offers a text playground and navigation. Manage action toggles and custom HTTP(S) URL templates containing `{text}` under Actions. Enabled actions are no longer capped at eight: choose 6, 8, 12 or 16 per page under Appearance (default eight), with paging arrows below. Standard mode shows icons only; dragging over an action reveals its full title in the center. New custom actions are enabled and added to later pages when needed. See the [0.7.0 PC parity record](diagnostics/pc-parity-0.7.0.md).
+
+Open **WeChat selection settings** on the ActionHalo home screen or at the top of Triggers. Choose **Open the wheel when text is selected**. If menu compatibility is off, choose **Enable selection menus for WeChat only**, confirm and save. Enable the ActionHalo accessibility service when prompted. The global compatibility switch already covers WeChat. To limit access to WeChat, turn off the global switch before enabling the WeChat option. Backups do not grant menu access.
+
+With selection access, a quick tap can use the first stable range reported by the same message, press and popup. Changing the selection again or scrolling cancels the pending action. A content change can update the range as you drag the handles. Long-pressing the same word again can reopen a dismissed wheel. For slow copies, the focused action window briefly rechecks clipboard metadata and proceeds as soon as a fresh copy is available.
+
+In WeChat, choose Search or Translate on the wheel. ActionHalo uses a verified live selection when authorized. Otherwise, tap **Copy** in WeChat’s own menu when prompted. A verified fresh copy runs the action you chose. If the copy cannot be verified automatically, tap **I’ve copied it** and check the text. ActionHalo does not click WeChat controls, request copying from WeChat or clear its selection. No additional permissions are required.
+
+Other supported apps can still use verified copy commands. Changing the selection, scrolling the chat or cancelling stops the pending action. Sensitive clipboard items are excluded from previews and actions.
+
+If the app withholds the selection and no Copy command can be verified, use the original Copy command. For further actions, review the copied text before continuing. Scrolling the chat dismisses old controls. Changing the selection while holding an action cancels the press.
+
+When the menu has less than 300 dp of width or height, it switches to a compact layout with two or four actions per page. Your usual page size returns when space allows. Near a screen edge, **⋮** brings the settings panel into view. Going back restores the wheel's position.
+
+Under **Actions**, tap a switch to enable or disable an action in the search results. Tap **×** to clear the search, then drag or use **⋮** to reorder actions.
+
+To reduce interruptions in one app, tap **⋮ → Show only the “Open wheel” button** on the automatic wheel. The next time you select text, tap the button to open the wheel. Your actions and their order stay the same.
+
+To switch back, open the wheel and tap **⋮**. Choose **Follow global settings (open automatically)** if selection or menu compatibility already opens the wheel by default. Otherwise, **Enable automatic opening for this app** creates an exception to the Home switch. To remove an exception, select the app in **Apps and rules** and set **Trigger mode** to **Follow global settings**.
+
+To restore the global trigger, actions and order together, select the app in **Apps and rules** and tap **Reset rule** to preview the changes. Tap **Save** to apply them or **Cancel** to keep your existing rule.
+
+For a short break, pause the wheel and button for 10 minutes or until you leave the app. End the pause early from **Apps and rules** or from **⋮** on a manual wheel that identifies the source app. Disabling automatic entry requires confirmation and keeps manual entry available.
 
 Android 8.0+ builds provide one universal APK, including for vivo X200s. Per-ABI packages are no longer produced because the native translation libraries have been removed. Installation eligibility does not establish automatic-selection compatibility with every OEM or source app; see the [compatibility regression record](diagnostics/compatibility-regression.md) for tested emulators and exclusions. The selection-menu, share and Quick Settings entries remain available as alternatives.
 
@@ -458,9 +633,13 @@ The built-in **Douban search** opens the selected query in the Douban Android ap
 
 Six additional searches are optional and disabled by default: **Douban Book, Douban Movie, NeoDB Search, NeoDB Books, GitHub Search and Telegram Search**. The default Douban Book and Movie templates directly open the same official category search pages used on desktop, preserving the book or movie category. Version 0.7.2 replaces the app-first category strategy introduced in 0.7.1; general Douban search remains app-first, falling back to the official website if the app is missing or cannot launch. NeoDB Books adds the book category filter. Telegram opens a search query in either official Android distribution, trying the second package if the first is unavailable or blocked. It does not compose or send a message; if neither package opens, it reports that search is unavailable without substituting a message or another action. Existing action preferences and custom URLs are preserved.
 
-**Standard selection menu compatibility** is a separate opt-in, disabled for both new and upgraded installations. After consent and accessibility authorization, the first supported Copy menu shows the wheel directly, with or without selection-change events. A long-click hint alone leaves menu compatibility available until a valid native selection event arrives. Open halo buttons appear only in explicitly chosen per-app button mode. Choosing an action invokes the verified Copy control; a visible focused overlay then validates the new clipboard text before executing. Detection only inspects same-package child menu windows with a standard container or a verified set of editing or message commands, never the main page or message body. It does not perform OCR or monitor the clipboard. Menus without a separate child window, unsupported command groups or unpublished Copy controls may remain unsupported. This does not establish compatibility with X, every real app or every vivo configuration; share and manual clipboard entry remain available.
+**Standard selection menu compatibility** is a separate opt-in, disabled for both new and upgraded installations. After consent and accessibility authorization, the first supported Copy menu shows the wheel directly, with or without selection-change events. A long-click hint alone leaves menu compatibility available until a valid native selection event arrives. Open wheel buttons appear only in explicitly chosen per-app button mode. Choosing an action invokes the verified Copy control; a visible focused overlay then validates the new clipboard text before executing. Detection only inspects same-package child menu windows with a standard container or a verified set of editing or message commands, never the main page or message body. It does not perform OCR or monitor the clipboard. Menus without a separate child window, unsupported command groups or unpublished Copy controls may remain unsupported. This does not establish compatibility with X, every real app or every vivo configuration; share and manual clipboard entry remain available.
 
-Version 0.6.1 changed this feature to **Telegram selection halo**, off for new installations and preserving the previous preference on upgrade. Version 0.11.14 shows the wheel for the first recognized selection menu, without requiring the user to adjust the range. Only an explicitly chosen per-app button mode offers Open halo. Neither control copies or reads text before an action is chosen. Choosing an action then invokes Telegram’s real Copy control. A visible accessibility overlay takes focus, checks the clipboard timestamp against this Copy operation, and executes the chosen action without launching another Activity to display the halo. Menu detection does not scan message bodies.
+Version 0.6.1 changed this feature to **Telegram selection halo**, off for new installations and preserving the previous preference on upgrade. Version 0.11.14 shows the wheel for the first recognized selection menu, without requiring the user to adjust the range. Only an explicitly chosen per-app button mode offers Open wheel. Neither control copies or reads text before an action is chosen. Choosing an action then invokes Telegram’s real Copy control. A visible accessibility overlay takes focus, checks the clipboard timestamp against this Copy operation, and executes the chosen action without launching another Activity to display the halo. Menu detection does not scan message bodies.
+
+When the source app writes the selection during the Copy command, the chosen action runs immediately. For a delayed write, ActionHalo waits up to one second and shows the full text for confirmation when needed. If Android already supplied the native selection, ActionHalo can wait up to three seconds and proceed when the new plain text matches that selection exactly.
+
+After you tap an action such as Baidu Search, ActionHalo can still invoke Copy when the chat app temporarily hides its button labels, provided it can uniquely identify the original button and verify its full Copy label. If asked to copy manually, tap **Copy** in the chat menu. A verified tap opens the review automatically. Otherwise, tap **I’ve copied it**. Review the text and tap the action name to continue.
 
 A pending action can survive a temporary interruption for up to 30 seconds, with visible Continue and Cancel controls. A successfully read snapshot is retained without rereading; an empty read allows at most one further attempt on a real focus regain, never polling. Replacing the source with a full-screen app, locking the screen, disabling access or timing out cancels the request. Small modal windows may temporarily hide the source from the accessibility window list; the action waits and revalidates the original source when it returns. See the [0.6.1 validation record](diagnostics/telegram-copy-0.6.1.md) for framework, production-window and synthetic-host checks. The user reported a 0.6.0 failure after the launch request but before a focus callback, then confirmed that 0.6.1 worked. That confirmation does not establish compatibility with every system interruption. A visible system translation capsule does not prove the cause of the earlier failure.
 
@@ -468,7 +647,7 @@ The **Copied text halo** Quick Settings tile remains a manual entry without acce
 
 If automatic selection does not work, open Diagnostics and use **Check automatic display** resets diagnostic counters and tests the actual accessibility overlay using example text. The launcher distinguishes access enabled from a connected service and shows process-local event counts, the latest nonempty range numbers, and result categories without retaining text or browsing history. A browser's native selection toolbar does not by itself guarantee usable accessibility selection data. Version 0.4.0 refreshes the source before deciding whether a selection is collapsed, preventing a stale event from discarding a fresh nonempty range. Real cancellations still dismiss the overlay.
 
-**GTA mode is on by default**, with a HUD-style wheel and a hazy backdrop, blurred in real time on supported systems. Switch it off under “Appearance” to restore the orange halo. The preference is saved and shared across every entry point. Both styles share the selected 320, 360, 400, 440 or 480 dp menu cap (400 by default) and outer wheel radius, initially fitted to the available screen with system-bar clearance and an 8 dp margin. Version 0.7.9 gives GTA slot numbers and icons separate radial bands, fitting the icons against the actual font height and their 1.22 selected scale to keep them apart. Version 0.8.2 keeps the wheel in place for a first press inside it and moves its center only for a first non-pager press outside it. Later presses, paging, cancelled gestures and external-action retries keep that center fixed. The wheel may clip at screen edges rather than shift away from the finger. Short taps on visible action icons still execute, while pager presses retain their original behavior. A drag executes only on release; the 16 dp center deadzone, disabled actions, GTA sector gaps and interrupted gestures remain non-executing. Manual entries use a full-screen touch surface. Since 0.11.14, the first valid selection or supported Copy menu triggers the automatic circle without requiring a handle adjustment. Open halo buttons appear only in explicitly chosen per-app button mode. Automatic circles still use the bounded nonmodal window introduced in 0.8.6 so the original selection handles remain available; touching the wheel expands the action surface and activates GTA background effects. Version 0.8.3 bounds selection to a 32 dp buffer beyond the visible outer edge: moving farther out clears the preview, and releasing there dismisses without executing. Moving back inside restores selection, including short movements across the boundary. Tap the center to close as before; closing returns control to the underlying app. Both styles use the selected 0–80% dimming; at 0%, the GTA vignette is also transparent. Unset dimming preserves the original mode defaults. System bars remain controlled by Android. Live blur requires Android 12+ and system support; older or disabled systems retain a shaded fallback. At 0% dimming, native GTA blur remains enabled. No cross-app screenshots are taken.
+**GTA mode is on by default**, with a HUD-style wheel and a hazy backdrop, blurred in real time on supported systems. Switch it off under “Appearance” to restore the orange halo. The preference is saved and shared across every entry point. Both styles share the selected 320, 360, 400, 440 or 480 dp menu cap (400 by default) and outer wheel radius, initially fitted to the available screen with system-bar clearance and an 8 dp margin. Version 0.7.9 gives GTA slot numbers and icons separate radial bands, fitting the icons against the actual font height and their 1.22 selected scale to keep them apart. Version 0.8.2 keeps the wheel in place for a first press inside it and moves its center only for a first non-pager press outside it. Later presses, paging, cancelled gestures and external-action retries keep that center fixed. The wheel may clip at screen edges rather than shift away from the finger. Short taps on visible action icons still execute, while pager presses retain their original behavior. A drag executes only on release; the 16 dp center deadzone, disabled actions, GTA sector gaps and interrupted gestures remain non-executing. Manual entries use a full-screen touch surface. Since 0.11.14, the first valid selection or supported Copy menu triggers the automatic circle without requiring a handle adjustment. Open wheel buttons appear only in explicitly chosen per-app button mode. Automatic circles still use the bounded nonmodal window introduced in 0.8.6 so the original selection handles remain available; touching the wheel expands the action surface and activates GTA background effects. A drag can extend up to 32 dp beyond the visible outer edge: moving farther out clears the preview, and releasing there dismisses without executing. Moving back inside restores selection, including short movements across the boundary. Tap the center to close as before; closing returns control to the underlying app. Both styles use the selected 0–80% dimming; at 0%, the GTA vignette is also transparent. Unset dimming preserves the original mode defaults. System bars remain controlled by Android. Live blur requires Android 12+ and system support; older or disabled systems retain a shaded fallback. At 0% dimming, native GTA blur remains enabled. No cross-app screenshots are taken.
 
 Automatic selection, Telegram menu detection and standard-menu compatibility are separately optional and require their respective in-app consent plus the Android accessibility service. The selection-event path requires exposed text selection; the menu paths require a supported Copy control. Selected text is not stored or logged; external actions only send it after an explicit user choice. Web translation sends selected text to the translation website only when explicitly selected. Local translation, model downloads and the ML Kit SDK have been removed. Internet access is used to check for updates on the first home-screen launch each local day and for manual checks. A newer release adds a download button to the home screen; automatic failures stay quiet, and manual checks remain available on the same day. Desktop scripts and plugin package imports remain unsupported.
 

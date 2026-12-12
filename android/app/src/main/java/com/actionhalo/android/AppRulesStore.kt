@@ -12,8 +12,22 @@ internal class AppRulesStore(private val context: Context) {
     enum class TriggerMode { DEFAULT, AUTO, BUTTON, OFF }
     data class Profile(val trigger: TriggerMode = TriggerMode.DEFAULT, val actions: List<String>? = null)
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+    private val settings = context.getSharedPreferences(HaloAppearance.SETTINGS_NAME, Context.MODE_PRIVATE)
 
-    fun packages(): List<String> = configuredProfiles().keys.sorted()
+    fun packages(): List<String> = configuredProfiles().keys.toMutableSet().apply {
+        if (wechatMenuEnabled()) add(TelegramCopyPolicy.WECHAT_PACKAGE)
+    }.sorted()
+
+    // Consent lives outside the exportable profile JSON. A backup may change a trigger, never grant access.
+    fun wechatMenuEnabled(): Boolean = preferences.getBoolean(WECHAT_MENU_SETTING, false)
+    fun globalMenuEnabled(): Boolean = settings.getBoolean(TelegramCopyPolicy.STANDARD_MENU_SETTING, false)
+    fun hasStandardMenuConsent(): Boolean = globalMenuEnabled() || wechatMenuEnabled()
+
+    fun hasMenuConsent(packageName: String?, wechatMenu: Boolean = wechatMenuEnabled()): Boolean =
+        !packageName.isNullOrBlank() && (globalMenuEnabled() ||
+            packageName == TelegramCopyPolicy.WECHAT_PACKAGE && wechatMenu ||
+            TelegramCopyPolicy.supportsPackage(packageName) && settings.getBoolean(TelegramCopyPolicy.SETTING, false))
+
     fun disabledPackages(): Set<String> = configuredProfiles().filterValues { it.trigger == TriggerMode.OFF }.keys
 
     /** Update the blacklist together, keeping each app's independent action order. */
@@ -66,8 +80,9 @@ internal class AppRulesStore(private val context: Context) {
         it.trigger == TriggerMode.AUTO || it.trigger == TriggerMode.BUTTON
     }
 
-    fun setProfile(packageName: String, profile: Profile) {
+    fun setProfile(packageName: String, profile: Profile, wechatMenu: Boolean? = null) {
         require(isValidPackageName(packageName))
+        require(wechatMenu == null || packageName == TelegramCopyPolicy.WECHAT_PACKAGE)
         val profiles = profiles()
         val previousCount = profiles.length()
         if (profile == Profile()) profiles.remove(packageName)
@@ -75,14 +90,18 @@ internal class AppRulesStore(private val context: Context) {
             put("trigger", profile.trigger.name)
             profile.actions?.let { put("actions", JSONArray(it.distinct())) }
         })
-        saveProfiles(profiles, previousCount)
+        saveProfiles(profiles, previousCount, wechatMenu)
     }
-    fun remove(packageName: String) { setProfile(packageName, Profile()) }
+    fun remove(packageName: String) {
+        setProfile(packageName, Profile(), wechatMenu = false.takeIf { packageName == TelegramCopyPolicy.WECHAT_PACKAGE })
+    }
 
-    private fun saveProfiles(profiles: JSONObject, previousCount: Int) {
+    private fun saveProfiles(profiles: JSONObject, previousCount: Int, wechatMenu: Boolean? = null) {
         // Older versions allowed oversized configurations; keep them editable without growing them.
         require(profiles.length() <= maxOf(MAX_PROFILES, previousCount))
-        preferences.edit().putString(PROFILES, profiles.toString()).apply()
+        val editor = preferences.edit().putString(PROFILES, profiles.toString())
+        if (wechatMenu != null) editor.putBoolean(WECHAT_MENU_SETTING, wechatMenu)
+        editor.apply()
     }
 
     fun actionsFor(packageName: String?, allActions: List<HaloAction>): List<HaloAction> {
@@ -131,6 +150,14 @@ internal class AppRulesStore(private val context: Context) {
     fun pausedPackages(): Set<String> {
         val saved = appPauses()
         return saved.keys().asSequence().filter { remainingPause(saved.optJSONObject(it)) > 0L }.toSet() + visitPauses.keys
+    }
+
+    /** Visit pauses end with their source window and have no timer. */
+    fun nextPauseExpiryMillis(packageName: String?): Long? {
+        val saved = appPauses()
+        val packages = if (packageName == null) saved.keys().asSequence() else sequenceOf(packageName)
+        val appExpiry = packages.map { remainingPause(saved.optJSONObject(it)) }.filter { it > 0L }.minOrNull()
+        return listOfNotNull(pauseRemainingMillis().takeIf { it > 0L }, appExpiry).minOrNull()
     }
 
     fun pauseAppVisit(packageName: String, sourceWindowId: Int) {
@@ -188,11 +215,12 @@ internal class AppRulesStore(private val context: Context) {
         fun clearVisitPauses() { visitPauses.clear() }
         const val PREFERENCES = "app_rules"
         const val PROFILES = "profiles"
+        const val WECHAT_MENU_SETTING = "wechat_selection_menu_enabled"
         const val MAX_PROFILES = 200
         const val TEN_MINUTES = 600_000L
         const val ONE_HOUR = 3_600_000L
         private const val MAX_PAUSE = ONE_HOUR
-        private const val APP_PAUSES = "temporary_app_pauses"
+        const val APP_PAUSES = "temporary_app_pauses"
         const val PAUSE_WALL = "pause_until_wall"
         private const val PAUSE_ELAPSED = "pause_until_elapsed"
         private const val PAUSE_STARTED = "pause_started_elapsed"

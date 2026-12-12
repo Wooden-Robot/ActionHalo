@@ -10,8 +10,21 @@
     <string name="pause_add_tile">Add pause quick setting</string>
     <string name="pause_tile_manual">Edit your quick settings and add “Auto popups”. Tap to choose a pause duration; tap again to resume.</string>
     <string name="app_rules_trigger">Trigger mode</string>
+    <string name="wechat_selection_settings">WeChat selection settings</string>
+    <string name="app_rules_wechat_menu_hint">WeChat menu compatibility is off. If you see only the WeChat menu, enable it below and save.</string>
+    <string name="app_rules_wechat_menu_enable">Enable selection menus for WeChat only</string>
+    <string name="app_rules_wechat_menu_disable">Disable selection menus for WeChat</string>
+    <string name="app_rules_wechat_menu_active">Menu compatibility is on for WeChat alone. Adjust the trigger mode above.</string>
+    <string name="app_rules_wechat_menu_global">Selection menu compatibility already covers WeChat. No separate switch is needed. To limit it to WeChat, turn off the global switch under Triggers, then return here.</string>
+    <string name="app_rules_wechat_menu_both">Global and WeChat menu compatibility are both on. To keep only WeChat, turn off Selection menu compatibility under Triggers.</string>
+    <string name="app_rules_wechat_menu_disabled">Automatic triggers are disabled for WeChat. Choose “Open the wheel when text is selected” above to configure menu compatibility.</string>
+    <string name="app_rules_wechat_menu_pending_enable">Tap Save to enable menu compatibility for WeChat only.</string>
+    <string name="app_rules_wechat_menu_pending_disable">Tap Save to turn off menu compatibility for WeChat.</string>
+    <string name="app_rules_wechat_read_hint">Selection access is on. Search and Translate can use the selection WeChat provides. If it is unavailable, tap Copy in WeChat when prompted. ActionHalo won’t tap it for you. Your action runs automatically if ActionHalo can verify the copy. Otherwise, review the text first.</string>
+    <string name="app_rules_wechat_read_off">Selection access is off. Choose an action, then tap Copy in WeChat when prompted. Verified copies run the action automatically. Otherwise, review the text first. To use selections that WeChat provides, turn on “Open the wheel by default” on the home screen and allow selection access.</string>
+    <string name="app_rules_wechat_menu_consent">After you save this rule, ActionHalo uses accessibility access to recognize selection menus and selection changes in WeChat. Your existing selection access stays unchanged.\n\nWhen you choose an action, ActionHalo uses the current selection if available and authorized. Otherwise, tap Copy in WeChat yourself. ActionHalo never asks WeChat to copy automatically. It checks the text you just copied in a visible window and runs the action automatically if it can verify the copy. Otherwise, it asks you to review the text.\n\nActionHalo does not scan chats, monitor the clipboard or save selected text. Text goes only to the app or website for your chosen action. You can turn this off here. Canceling the edit discards the change.</string>
     <string name="app_rules_default">Follow global settings</string>
-    <string name="app_rules_auto">Automatic after adjusting selection</string>
+    <string name="app_rules_auto">Open the wheel when text is selected</string>
     <string name="app_rules_button">Show “Open wheel” button</string>
     <string name="app_rules_off">Disable automatic entry points</string>
     <string name="app_rules_actions_count">Custom actions: %1$d</string>
@@ -21,5 +34,6 @@
     <string name="app_rules_move_up">Move %1$s up</string>
     <string name="app_rules_move_down">Move %1$s down</string>
     <string name="app_rules_consent_hint">Existing consent settings still apply. Automatic selection requires selection access; menu-only apps require their selection-menu compatibility switch; apps that do not expose selections need a manual entry point.</string>
-    <string name="app_rules_remove">Use global settings</string>
+    <string name="app_rules_reset">Reset rule</string>
+    <string name="app_rules_reset_preview">Save to use the global trigger, actions and order.</string>
 </resources>

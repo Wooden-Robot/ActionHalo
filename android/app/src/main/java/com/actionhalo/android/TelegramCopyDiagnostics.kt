@@ -12,11 +12,14 @@ internal object TelegramCopyDiagnostics {
         HELPER_TAPPED(R.string.copy_probe_helper_tapped),
         DIRECT_HALO_SHOWN(R.string.copy_direct_shown),
         DIRECT_ACTION_TAPPED(R.string.copy_direct_tapped),
+        WECHAT_READ_OFF(R.string.wechat_read_off_title),
+        MANUAL_REQUIRED(R.string.manual_copy_required),
         OVERLAY_REQUESTED(R.string.copy_overlay_requested),
         OVERLAY_FOCUSED(R.string.copy_probe_focused),
         SOURCE_CLOSED(R.string.copy_source_closed),
         OVERLAY_WAITING_FOCUS(R.string.copy_overlay_waiting),
         CLIP_UNAVAILABLE(R.string.copy_clip_unavailable),
+        CONFIRM_COPIED_TEXT(R.string.confirm_copied_text),
         ACTION_REQUESTED(R.string.copy_action_requested),
         ACTION_DISPATCHED(R.string.copy_action_completed),
         ACTION_FAILED(R.string.copy_action_failed),
@@ -30,6 +33,7 @@ internal object TelegramCopyDiagnostics {
         FOCUSED(R.string.copy_probe_focused),
         REQUEST_EXPIRED(R.string.copy_probe_expired),
         CLIP_NOT_FRESH(R.string.diagnostic_copy_unconfirmed),
+        CLIP_SENSITIVE(R.string.clipboard_sensitive),
         NO_TEXT(R.string.clipboard_no_text),
         NO_ACTIONS(R.string.no_actions),
         SHOWN(R.string.diagnostic_copy_shown),
@@ -63,8 +67,31 @@ internal object TelegramCopyDiagnostics {
         stages.clear()
     }
 
-    fun summary(context: Context): String = context.getString(R.string.copy_probe_summary,
-        clicks, copyClicks, context.getString(stage.message))
+    private enum class WechatMenu(val effective: Boolean, val message: Int) {
+        GLOBAL(true, R.string.wechat_menu_report_global),
+        SCOPED(true, R.string.wechat_menu_report_scoped),
+        OFF(false, R.string.wechat_menu_report_off),
+        DISABLED(false, R.string.wechat_menu_report_disabled),
+        PAUSED(false, R.string.wechat_menu_report_paused),
+    }
+
+    // Match the menu assistant's consent and trigger checks. Service availability is reported separately.
+    private fun wechatMenu(rules: AppRulesStore): WechatMenu {
+        val pkg = TelegramCopyPolicy.WECHAT_PACKAGE
+        return when {
+            rules.triggerMode(pkg) == AppRulesStore.TriggerMode.OFF -> WechatMenu.DISABLED
+            !rules.hasMenuConsent(pkg) -> WechatMenu.OFF
+            !rules.allowsButton(pkg, true) -> WechatMenu.PAUSED
+            rules.globalMenuEnabled() -> WechatMenu.GLOBAL
+            else -> WechatMenu.SCOPED
+        }
+    }
+
+    fun summary(context: Context): String = buildString {
+        append(context.getString(R.string.copy_probe_summary, clicks, copyClicks, context.getString(stage.message)))
+        val menu = wechatMenu(AppRulesStore(context))
+        if (menu != WechatMenu.OFF) append("\n").append(context.getString(menu.message))
+    }
 
     fun report(context: Context): String = buildString {
         val settings = context.getSharedPreferences("actionhalo_settings", Context.MODE_PRIVATE)
@@ -72,6 +99,11 @@ internal object TelegramCopyDiagnostics {
                 TelegramCopyPolicy.STANDARD_MENU_SETTING)) {
             appendLine("$key=${settings.getBoolean(key, false)}")
         }
+        val rules = AppRulesStore(context)
+        val menu = wechatMenu(rules)
+        appendLine("${AppRulesStore.WECHAT_MENU_SETTING}=${rules.wechatMenuEnabled()}")
+        appendLine("wechat_selection_menu_effective=${menu.effective}")
+        appendLine(context.getString(menu.message))
         appendLine("telegram_clicks=$clicks")
         appendLine("telegram_copy_clicks=$copyClicks")
         appendLine("telegram_copy_stage=${stage.name}")

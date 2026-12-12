@@ -11,7 +11,7 @@
     <string name="access_title">YOUR TEXT, YOUR SHORTCUT</string>
     <string name="manual_title">Ready when you select</string>
     <string name="manual_body">In supported apps, select text and choose ActionHalo from the text menu. You can also share text to ActionHalo.</string>
-    <string name="auto_title">Show automatically</string>
+    <string name="auto_title">Open the wheel by default</string>
     <string name="auto_off">Optional · accessibility access required</string>
     <string name="auto_waiting">Waiting for accessibility access</string>
     <string name="access_settings">Manage accessibility access</string>
@@ -24,6 +24,7 @@
     <string name="cancel">Cancel</string>
     <string name="actions_title">MAKE IT YOURS</string>
     <string name="actions_body">Long press and drag an action to reorder it. Use ⋮ to move it up or down, or edit website names, URLs and icons. Change the number per page under Halo atmosphere.</string>
+    <string name="actions_filtered_body">Tap an action to turn it on or off, or use ⋮ to manage it. Clear the search to reorder actions.</string>
     <string name="action_manage_description">Manage %1$s</string>
     <string name="action_move_up">Move up</string>
     <string name="action_move_down">Move down</string>

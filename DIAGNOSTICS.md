@@ -65,7 +65,7 @@ The main selection trigger path lives in [`TextSelectionMonitor.swift`](./Source
 
 ActionHalo suppresses the menu before any text acquisition if any of the following is true:
 
-- The drag pasteboard changed during the gesture and now contains file-drag types such as `public.file-url`.
+- The gesture put a payload on the system drag pasteboard, such as a file, link, or previously selected text.
 - The frontmost app is a suppressed context:
   - ActionHalo itself
   - Finder

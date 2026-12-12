@@ -521,6 +521,21 @@ class ClipboardHaloTest {
         }
     }
 
+    @Test fun sensitiveClipboardCannotBeOpenedFromTheTile() = withClipboardHost { main ->
+        val clip = ClipData.newPlainText("Private fixture", "Sensitive text")
+        clip.description.extras = android.os.PersistableBundle().apply {
+            putBoolean("android.content.extra.IS_SENSITIVE", true)
+        }
+        writeClip(main, clip)
+        assertRejected(ClipboardHaloActivity.requestIntent(context))
+        awaitWindowFocus(main)
+        instrumentation.runOnMainSync {
+            val saved = checkNotNull(main.getSystemService(ClipboardManager::class.java).primaryClip)
+            assertEquals("Sensitive text", saved.getItemAt(0).text.toString())
+            assertTrue(saved.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
+        }
+    }
+
     @Test fun uriOnlyClipboardDoesNotBecomeHaloText() = withClipboardHost { main ->
         // A raw URI has no text. No provider exists or should be contacted to coerce it to text.
         writeClip(main, ClipData.newRawUri("URI fixture", Uri.parse("content://clipboard.fixture.invalid/item")))

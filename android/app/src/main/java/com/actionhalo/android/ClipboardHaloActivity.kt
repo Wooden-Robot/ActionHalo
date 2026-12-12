@@ -167,6 +167,11 @@ class ClipboardHaloActivity : HaloActivity() {
             reject(R.string.clipboard_not_fresh)
             return
         }
+        if (clip.description.isSensitiveClip()) {
+            if (automaticCopy) TelegramCopyDiagnostics.record(TelegramCopyDiagnostics.Stage.CLIP_SENSITIVE)
+            reject(R.string.clipboard_sensitive)
+            return
+        }
         // A file/Intent clip must never be dereferenced, and a multi-item clip must not be truncated.
         val text = if (clip.itemCount == 1) clip.getItemAt(0).text else null
         if (!IncomingText.isUsable(text)) {

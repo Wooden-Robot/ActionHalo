@@ -2,7 +2,11 @@
 <resources>
     <string name="radial_accessibility_menu">ActionHalo 操作菜单</string>
     <string name="radial_choose_action">选择一个操作</string>
-    <string name="radial_tap_to_close">轻点关闭</string>
+    <string name="radial_tap_to_close">点圆心关闭</string>
+    <string name="radial_release">%1$s · 松手执行</string>
+    <string name="radial_click">%1$s · 点击执行</string>
+    <string name="radial_enter">%1$s · 回车执行</string>
+    <string name="radial_working">%1$s · 处理中…</string>
     <string name="radial_close_menu">关闭操作菜单</string>
     <string name="radial_close_menu_with_selection">关闭操作菜单。已选文字：%1$s</string>
 </resources>

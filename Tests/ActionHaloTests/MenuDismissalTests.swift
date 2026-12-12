@@ -25,7 +25,8 @@ final class MenuDismissalTests: GlobalStateTestCase {
                 ] {
                     let point = view.convert(NSPoint(x: view.trackingCenter.x + distance, y: view.trackingCenter.y), to: nil)
                     let event = try mouseEvent(type, window: ring, point: point)
-                    XCTAssertEqual(shouldDismiss(event, ring: ring), expected, "Backdrop: \(backdropEnabled), distance: \(distance), event: \(type)")
+                    XCTAssertEqual(shouldDismiss(event, ring: ring), type != .leftMouseDown || expected,
+                                   "Backdrop: \(backdropEnabled), distance: \(distance), event: \(type)")
                 }
             }
         }
@@ -75,7 +76,7 @@ final class MenuDismissalTests: GlobalStateTestCase {
                     let screenPoint = ring.convertPoint(toScreen: localPoint)
                     let event = try mouseEvent(type, window: nil, point: screenPoint)
                     XCTAssertNil(event.window)
-                    XCTAssertEqual(shouldDismiss(event, ring: ring), expected)
+                    XCTAssertEqual(shouldDismiss(event, ring: ring), type != .leftMouseDown || expected)
                     XCTAssertEqual(AppDelegate.shouldDismissMenus(
                         atScreenPoint: screenPoint, radialMenuWindow: ring, pastePopupWindow: nil
                     ), expected)
@@ -324,8 +325,43 @@ final class MenuDismissalTests: GlobalStateTestCase {
         }
     }
 
-    func testReleasingAtTheDeadzoneBoundaryDismissesWithoutExecutingAnAction() throws {
-        for distance: CGFloat in [15, 16, 17] {
+    func testTrackpadContactAndScrollEndWithoutMovementKeepTheMenuOpen() throws {
+        let ring = makeRing()
+        let popup = PastePopupWindow()
+        let delegate = AppDelegate()
+        defer {
+            ring.hideMenu()
+            popup.close()
+            delegate.setEnabled(false)
+        }
+        let generation = delegate.beginNewInteraction()
+        for phase: CGScrollPhase in [.mayBegin, .ended, .cancelled] {
+            let event = try scrollEvent(phase: phase, dx: 0, dy: 0)
+            XCTAssertEqual(event.scrollingDeltaX, 0)
+            XCTAssertEqual(event.scrollingDeltaY, 0)
+            XCTAssertFalse(shouldDismiss(event, ring: ring))
+            XCTAssertFalse(shouldDismiss(event, popup: popup))
+            delegate.handleMenuDismissEvent(event)
+            XCTAssertEqual(delegate.interactionGeneration, generation,
+                           "Resting fingers on the trackpad must not cancel a pending menu")
+        }
+        let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                                         wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+        for event in [
+            try scrollEvent(phase: .changed, dx: 1, dy: 0),
+            try scrollEvent(phase: .changed, dx: 0, dy: -1),
+            try XCTUnwrap(NSEvent(cgEvent: wheel))
+        ] {
+            XCTAssertTrue(shouldDismiss(event, ring: ring))
+            XCTAssertTrue(shouldDismiss(event, popup: popup))
+            let beforeScroll = delegate.interactionGeneration
+            delegate.handleMenuDismissEvent(event)
+            XCTAssertGreaterThan(delegate.interactionGeneration, beforeScroll)
+        }
+    }
+
+    func testDirectClicksInTheCenterAndBlankOuterPaddingDismissWithoutExecuting() throws {
+        for outsideRing in [false, true] {
             let ring = makeRing()
             defer { ring.hideMenu() }
             let view = try XCTUnwrap(ring.contentView?.subviews.compactMap { $0 as? RadialMenuView }.first)
@@ -333,12 +369,36 @@ final class MenuDismissalTests: GlobalStateTestCase {
             var actions = 0
             view.onDismissRequested = { dismissals += 1 }
             view.onItemSelected = { _ in actions += 1 }
+            let distance = outsideRing ? view.outerRadius + 30 : view.innerRadius - 1
             let point = view.convert(NSPoint(x: view.trackingCenter.x + distance, y: view.trackingCenter.y), to: nil)
             let release = try mouseEvent(.leftMouseUp, window: ring, point: point)
+            view.mouseDown(with: try mouseEvent(.leftMouseDown, window: ring, point: point))
             view.mouseUp(with: release)
             view.mouseUp(with: release)
-            XCTAssertEqual(dismissals, distance <= 16 ? 1 : 0, "Distance: \(distance)")
-            XCTAssertEqual(actions, distance > 16 ? 1 : 0, "Distance: \(distance)")
+            XCTAssertEqual(dismissals, 1)
+            XCTAssertEqual(actions, 0)
+        }
+    }
+
+    func testControlClickOnVisibleActionDismissesWithoutExecuting() throws {
+        for keyboard in [false, true] {
+            let ring = makeRing(keyboardNavigation: keyboard)
+            defer { ring.hideMenu() }
+            let view = try XCTUnwrap(ring.contentView?.subviews.compactMap { $0 as? RadialMenuView }.first)
+            var dismissals = 0
+            var actions = 0
+            view.onDismissRequested = { dismissals += 1 }
+            view.onItemSelected = { _ in actions += 1 }
+            let radius = (view.innerRadius + view.outerRadius) / 2
+            let point = view.convert(NSPoint(x: view.trackingCenter.x + radius, y: view.trackingCenter.y), to: nil)
+            let click = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: point, modifierFlags: [.control], timestamp: 1,
+                windowNumber: ring.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0
+            ))
+            view.mouseDown(with: click)
+            view.mouseUp(with: try mouseEvent(.leftMouseUp, window: ring, point: point))
+            XCTAssertEqual(dismissals, 1)
+            XCTAssertEqual(actions, 0)
         }
     }
 
@@ -360,6 +420,14 @@ final class MenuDismissalTests: GlobalStateTestCase {
             windowNumber: window?.windowNumber ?? 0, context: nil,
             eventNumber: 1, clickCount: 1, pressure: 0
         ))
+    }
+
+    private func scrollEvent(phase: CGScrollPhase, dx: Int32, dy: Int32) throws -> NSEvent {
+        let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                          wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0))
+        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+        return try XCTUnwrap(NSEvent(cgEvent: event))
     }
 
     private func keyEvent(_ key: UInt16, window: NSWindow?, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {

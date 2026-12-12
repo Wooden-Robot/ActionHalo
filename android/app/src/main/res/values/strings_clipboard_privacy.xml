@@ -1,0 +1,4 @@
+<resources>
+    <string name="clipboard_sensitive_title">Sensitive clipboard content</string>
+    <string name="clipboard_sensitive">You can still paste this sensitive content. ActionHalo won’t preview or send it.</string>
+</resources>

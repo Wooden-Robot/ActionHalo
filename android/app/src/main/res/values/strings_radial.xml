@@ -3,6 +3,10 @@
     <string name="radial_accessibility_menu">ActionHalo action menu</string>
     <string name="radial_choose_action">Choose an action</string>
     <string name="radial_tap_to_close">Tap to close</string>
+    <string name="radial_release">%1$s · Release</string>
+    <string name="radial_click">%1$s · Click</string>
+    <string name="radial_enter">%1$s · Enter</string>
+    <string name="radial_working">%1$s · Working…</string>
     <string name="radial_close_menu">Close action menu</string>
     <string name="radial_close_menu_with_selection">Close action menu. Selected text: %1$s</string>
 </resources>

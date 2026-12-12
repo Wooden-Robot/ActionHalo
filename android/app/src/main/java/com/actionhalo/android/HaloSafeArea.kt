@@ -117,15 +117,19 @@ internal object HaloSafeArea {
         try {
             for (window in windows) {
                 if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                if (window.id == menuWindowId) {
+                    // A verified popup can lose its parent in the window list when it takes focus.
+                    val bounds = Rect().also(window::getBoundsInScreen)
+                    if (!bounds.isEmpty) protectedAreas.add(bounds)
+                    continue
+                }
                 val parent = window.parent ?: continue
                 val sameHost = parent.id == hostWindowId
                 @Suppress("DEPRECATION")
                 if (Build.VERSION.SDK_INT < 33) parent.recycle()
                 if (!sameHost) continue
                 val bounds = Rect().also(window::getBoundsInScreen)
-                if (window.id == menuWindowId) {
-                    if (!bounds.isEmpty) protectedAreas.add(bounds)
-                } else if (bounds.width() in 1..maximumControlSize && bounds.height() in 1..maximumControlSize) {
+                if (bounds.width() in 1..maximumControlSize && bounds.height() in 1..maximumControlSize) {
                     refreshedControlBounds(window, maximumControlSize)?.let(bounds::set)
                     bounds.inset(-HaloUi.dp(service, 16), -HaloUi.dp(service, 32))
                     controls.add(bounds)

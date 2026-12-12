@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="selection_adjustment_hint">首次选中文字即可自动显示圆环，无需先调整选区。选中文字及周边仍可拖动调整；按住或拖动圆环时开启 GTA 背景。</string>
+    <string name="selection_adjustment_hint">原应用提供可读选区时，首次选词就能显示圆环，仍可拖动手柄调整。若微信只弹出复制菜单，请点上方「微信选文设置」。</string>
     <string name="selection_long_press_only">已收到长按提示 · 等待有效选区或可用复制菜单</string>
     <string name="selection_open_halo">打开圆环</string>
     <string name="selection_menu_helper_shown">按钮模式 · 已提供打开圆环按钮</string>
     <string name="standard_menu_title">通用选文菜单兼容</string>
-    <string name="standard_menu_body">兼容系统、厂商选文工具栏及文字消息菜单，首次识别可用复制命令即显示圆环。选文手柄可以继续操作，选择动作后才复制准确选文。</string>
+    <string name="standard_menu_body">识别到支持的选文菜单时，默认自动显示圆环。ActionHalo 不会代你在微信里点「复制」。若无法直接读取选文，请按提示点微信原菜单的「复制」。核实本次复制后，所选动作会自动执行。无法核实时，请先核对文字。</string>
     <string name="standard_menu_off">可选 · 开启后兼容更多应用</string>
-    <string name="standard_menu_ready">服务已连接 · 选中文字后自动显示圆环</string>
+    <string name="standard_menu_ready">服务已连接 · 识别复制菜单后按应用规则触发</string>
+    <string name="wechat_menu_ready">服务已连接 · 通用开关已关闭，微信选文菜单兼容已单独开启</string>
     <string name="standard_menu_consent_title">在更多应用的选文菜单上显示圆环？</string>
-    <string name="standard_menu_consent_body">ActionHalo 会通过无障碍权限识别其他应用提供的选文工具栏、文字消息菜单及选区是否调整。首次识别到可用复制菜单即显示圆环，无需先调整选区，选文手柄仍可调整。只有主动为应用设置按钮模式时，才显示「打开圆环」按钮。显示按钮或圆环时不会复制或读取文字；只有你选择操作后，才点击已核对的复制按钮，在可见窗口中读取本次选文并执行你选的操作。\n\n不扫描页面或聊天正文，不监听剪贴板，不保存选中文字；文字只会交给你选择的应用或网站。此功能可以随时关闭。没有公开选文菜单的应用仍需通过分享或剪贴板快捷按钮使用。</string>
+    <string name="standard_menu_consent_body">ActionHalo 会通过无障碍服务识别其他应用的选文工具栏、文字消息菜单及选区变化。识别到支持的菜单时，默认显示圆环，仍可拖动手柄调整选区。显示圆环或按钮时，菜单兼容功能不会复制或读取选文。\n\n点动作后，若能读取已授权的选文，就直接使用。在微信里，ActionHalo 不会代你点「复制」或让微信自动复制。若无法直接读取，请点微信原菜单的「复制」。核实是本次复制的新文字后，动作会自动执行。无法核实时，会请你核对文字。\n\n在其他支持的应用中，点动作后可能通过原菜单或文字控件请求复制。ActionHalo 在可见窗口中使用本次复制的文字，不扫描页面或聊天正文，不监听剪贴板，不保存选文。文字只交给你选择的应用或网站。此功能可随时关闭。</string>
 </resources>

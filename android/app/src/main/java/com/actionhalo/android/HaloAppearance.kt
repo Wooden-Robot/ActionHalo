@@ -99,7 +99,7 @@ internal object HaloAppearance {
 
     /** Bind native blur and its fallback to the lifetime of either an Activity or an overlay. */
     fun bindBackdrop(root: View, params: WindowManager.LayoutParams,
-        updateWindow: (WindowManager.LayoutParams) -> Unit) {
+        updateWindow: (WindowManager.LayoutParams) -> Unit): (() -> Unit)? {
         val context = root.context
         val gtaMode = isGtaModeEnabled(context)
         val savedDim = params.dimAmount
@@ -117,22 +117,31 @@ internal object HaloAppearance {
         // shortcut: Android 8–11 keep the shaded fallback; native cross-window blur starts at 12.
         if (!gtaMode || Build.VERSION.SDK_INT < 31) {
             update(false)
-            return
+            return null
         }
         val manager = context.getSystemService(WindowManager::class.java)
+        var bound = true
         val listener = Consumer<Boolean> { enabled ->
-            if (root.isAttachedToWindow) update(enabled)
+            if (bound && root.isAttachedToWindow) update(enabled)
         }
         update(manager.isCrossWindowBlurEnabled)
-        root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        val attachment = object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(view: View) {
                 manager.addCrossWindowBlurEnabledListener(listener)
             }
             override fun onViewDetachedFromWindow(view: View) {
                 manager.removeCrossWindowBlurEnabledListener(listener)
             }
-        })
+        }
+        root.addOnAttachStateChangeListener(attachment)
         if (root.isAttachedToWindow) manager.addCrossWindowBlurEnabledListener(listener)
+        return {
+            if (bound) {
+                bound = false
+                root.removeOnAttachStateChangeListener(attachment)
+                if (root.isAttachedToWindow) manager.removeCrossWindowBlurEnabledListener(listener)
+            }
+        }
     }
 
     /** Native blur supplies the soft scene; these layers add the weapon wheel's muted haze. */

@@ -9,6 +9,24 @@
     </queries>
     <application>
         <activity
+            android:name="com.actionhalo.android.fixture.SearchResultFixtureActivity"
+            android:exported="true"
+            android:label="ActionHalo search destination"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="www.baidu.com" android:path="/s" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="translate.google.com" android:path="/" />
+            </intent-filter>
+        </activity>
+        <activity
             android:name="com.actionhalo.android.fixture.SelectionFixtureActivity"
             android:exported="true"
             android:label="ActionHalo selection fixture"

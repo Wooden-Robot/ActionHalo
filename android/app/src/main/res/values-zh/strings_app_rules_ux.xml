@@ -3,7 +3,9 @@
     <string name="app_rules_hub_hint">选择应用，查看触发方式、可用动作，以及动作未显示的原因。</string>
     <string name="app_rules_only_selected">仅看已选应用</string>
     <string name="app_rules_only_configured">仅看已设置应用</string>
-    <string name="app_rules_disabled_summary">已在 %1$d 个应用中禁用自动弹出</string>
+    <string name="app_rules_count_auto">自动展开 %1$d</string>
+    <string name="app_rules_count_button">仅按钮 %1$d</string>
+    <string name="app_rules_count_off">已禁用 %1$d</string>
     <string name="app_rules_saved">应用设置已保存</string>
     <string name="app_rules_available_actions">可用动作（%1$d 个）：%2$s</string>
     <string name="app_rules_hidden_actions">未显示的动作</string>
@@ -14,8 +16,8 @@
     <string name="app_rules_effective_off">已禁用自动圆环和辅助按钮，手动入口仍可使用。</string>
     <string name="app_rules_effective_paused">自动触发已临时暂停。</string>
     <string name="app_rules_effective_consent">尚未同意读取选文，可使用手动入口。</string>
-    <string name="app_rules_effective_auto">调整可读取的选区后，可自动弹出圆环。</string>
-    <string name="app_rules_effective_button">支持的选文菜单会显示「打开圆环」按钮。</string>
+    <string name="app_rules_effective_auto">识别到选区或支持的选文菜单时，自动弹出圆环。</string>
+    <string name="app_rules_effective_button">识别到选区或支持的选文菜单时，只显示「打开圆环」按钮。</string>
     <string name="app_rules_effective_manual">自动入口已关闭，请使用手动入口。</string>
     <string name="app_rules_effective_note">仍需来源应用提供可读取的选区或受支持的菜单。</string>
     <string name="app_rules_edit_scope">编辑此动作的生效 App</string>

@@ -37,6 +37,39 @@ internal class AppRulesSettings(private val activity: Activity) {
     private fun text(id: Int) = activity.getString(id)
     private fun button(label: String) = HaloUi.button(activity, label)
 
+    fun watchPauseCountdown(view: View, refresh: () -> Unit) {
+        watchPauses(view, nextUpdate = {
+            val remaining = store.pauseRemainingMillis()
+            if (remaining > 0) (remaining - 1) % 60_000 + 1 else null
+        }, refresh = refresh)
+    }
+
+    /** Preference writes and the next displayed minute or expiry are the only wakeups. */
+    private fun watchPauses(view: View, nextUpdate: () -> Long?, refresh: () -> Unit) {
+        val preferences = activity.getSharedPreferences(AppRulesStore.PREFERENCES, Context.MODE_PRIVATE)
+        val update = object : Runnable {
+            override fun run() {
+                handler.removeCallbacks(this)
+                if (!view.isAttachedToWindow) return
+                nextUpdate()?.let { handler.postDelayed(this, it + 50) }
+                refresh()
+            }
+        }
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == AppRulesStore.PAUSE_WALL || key == AppRulesStore.APP_PAUSES) update.run()
+        }
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                preferences.registerOnSharedPreferenceChangeListener(listener)
+                update.run()
+            }
+            override fun onViewDetachedFromWindow(view: View) {
+                preferences.unregisterOnSharedPreferenceChangeListener(listener)
+                handler.removeCallbacks(update)
+            }
+        })
+    }
+
     fun addControls(parent: LinearLayout, onPauseStatusChanged: () -> Unit) {
         parent.addView(button(text(R.string.disabled_apps_title)).apply {
             setOnClickListener { DisabledAppsSettings(activity).show() }
@@ -47,8 +80,7 @@ internal class AppRulesSettings(private val activity: Activity) {
         group.addView(HaloUi.label(activity, text(R.string.pause_title), 20f, bold = true))
         val status = HaloUi.label(activity, "", color = HaloUi.secondary)
         group.addView(status)
-        lateinit var refresh: Runnable
-        refresh = Runnable {
+        watchPauseCountdown(group) {
             val remaining = store.pauseRemainingMillis()
             val minutes = (remaining + 59_999) / 60_000
             val message = if (remaining > 0) activity.getString(R.string.pause_remaining, minutes)
@@ -56,11 +88,6 @@ internal class AppRulesSettings(private val activity: Activity) {
             if (status.text.toString() != message) {
                 status.text = message
                 if (group.isAttachedToWindow) onPauseStatusChanged()
-            }
-            handler.removeCallbacks(refresh)
-            if (remaining > 0 && group.isAttachedToWindow) {
-                val nextMinuteChange = remaining - (minutes - 1) * 60_000
-                handler.postDelayed(refresh, nextMinuteChange + 50)
             }
         }
         listOf(R.string.pause_ten_minutes to AppRulesStore.TEN_MINUTES, R.string.pause_one_hour to AppRulesStore.ONE_HOUR,
@@ -70,21 +97,6 @@ internal class AppRulesSettings(private val activity: Activity) {
             } })
         }
         group.addView(button(text(R.string.pause_add_tile)).apply { setOnClickListener { addTile() } })
-        val preferences = activity.getSharedPreferences(AppRulesStore.PREFERENCES, Context.MODE_PRIVATE)
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == null || key == AppRulesStore.PAUSE_WALL) refresh.run()
-        }
-        group.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(view: View) {
-                preferences.registerOnSharedPreferenceChangeListener(listener)
-                refresh.run()
-            }
-            override fun onViewDetachedFromWindow(view: View) {
-                preferences.unregisterOnSharedPreferenceChangeListener(listener)
-                handler.removeCallbacks(refresh)
-            }
-        })
-        refresh.run()
         parent.addView(group)
         parent.addView(button(text(R.string.app_rules_hub_title)).apply { setOnClickListener { showProfiles() } })
         parent.addView(HaloUi.label(activity, text(R.string.app_rules_hub_hint), 14f, HaloUi.secondary))
@@ -164,7 +176,7 @@ internal class AppRulesSettings(private val activity: Activity) {
             profiles = store.configuredProfiles()
             paused = store.pausedPackages()
             val scopes = actions.appScopes(actions.allActions().map { it.id })
-            configured = profiles.keys + paused + scopes.values.flatMap { it.packages }
+            configured = store.packages().toSet() + paused + scopes.values.flatMap { it.packages }
             @Suppress("DEPRECATION")
             val installed = activity.packageManager.queryIntentActivities(intent, 0).map { it.activityInfo.packageName }
             val candidates = (configured + installed) - activity.packageName
@@ -172,8 +184,8 @@ internal class AppRulesSettings(private val activity: Activity) {
             candidates.forEach { pkg -> names.getOrPut(pkg) { label(pkg) } }
             packages = candidates.sortedWith(compareBy<String> { it !in configured }
                 .thenBy { names.getValue(it).lowercase() }.thenBy { it })
-            summary.text = activity.getString(R.string.app_rules_disabled_summary,
-                profiles.values.count { it.trigger == AppRulesStore.TriggerMode.OFF })
+            summary.text = triggerSummary(activity, profiles.values)
+            summary.visibility = if (summary.text.isEmpty()) View.GONE else View.VISIBLE
             rows.clear()
             render()
         }
@@ -185,7 +197,7 @@ internal class AppRulesSettings(private val activity: Activity) {
             override fun afterTextChanged(s: Editable?) = Unit
         })
         onlyConfigured.setOnCheckedChangeListener { _, _ -> render() }
-        refresh()
+        watchPauses(column, { store.nextPauseExpiryMillis(null) }, ::refresh)
         val dialog = AlertDialog.Builder(activity).setTitle(R.string.app_rules_hub_title)
             .setView(ScrollView(activity).apply { addView(column) })
             .setNegativeButton(android.R.string.cancel, null).create()
@@ -209,6 +221,9 @@ internal class AppRulesSettings(private val activity: Activity) {
 
     private fun editProfile(pkg: String) = editProfile(pkg, null)
 
+    // WeChat can be absent from the list of launchable apps on this device.
+    fun showWechatProfile() = editProfile(TelegramCopyPolicy.WECHAT_PACKAGE)
+
     internal fun restoreProfile(draft: Bundle) {
         draft.getString("package")?.takeIf(AppRulesStore::isValidPackageName)?.let { editProfile(it, draft) }
     }
@@ -221,12 +236,8 @@ internal class AppRulesSettings(private val activity: Activity) {
         var childDialog: AlertDialog? = null
         val column = HaloUi.column(activity, 16)
         column.addView(HaloUi.label(activity, pkg, 13f, HaloUi.secondary))
-        var refreshPause: (() -> Unit)? = null
-        if (store.appPauseRemainingMillis(pkg) > 0 || store.isVisitPaused(pkg)) {
-            column.addView(button(text(R.string.source_resume_app)).apply {
-                setOnClickListener { store.resumeApp(pkg); visibility = View.GONE; refreshPause?.invoke() }
-            })
-        }
+        val resume = button(text(R.string.source_resume_app))
+        column.addView(resume)
         column.addView(HaloUi.label(activity, text(R.string.app_rules_trigger)))
         val mode = Spinner(activity).apply {
             adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item,
@@ -235,15 +246,42 @@ internal class AppRulesSettings(private val activity: Activity) {
             setSelection(draft?.getInt("mode", original.trigger.ordinal) ?: original.trigger.ordinal)
         }
         column.addView(mode)
+        val wechat = pkg == TelegramCopyPolicy.WECHAT_PACKAGE && activity is MainActivity
+        var menuDraft = draft?.takeIf { wechat && it.containsKey("wechatMenu") }?.getBoolean("wechatMenu")
+        val menuHint = if (wechat) HaloUi.label(activity, "", 14f, HaloUi.accent).apply {
+            tag = "wechat_menu_status"
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            column.addView(this)
+        } else null
+        val menuButton = if (wechat) button("").also { column.addView(it) } else null
         val actionButton = button("")
         val preview = HaloUi.column(activity, 8)
         fun updateLabel() {
+            resume.visibility = if (store.appPauseRemainingMillis(pkg) > 0 || store.isVisitPaused(pkg)) View.VISIBLE else View.GONE
             actionButton.text = selected?.let { activity.getString(R.string.app_rules_actions_count, it.size) }
                 ?: text(R.string.app_rules_actions_global)
             preview.removeAllViews()
             val profile = AppRulesStore.Profile(AppRulesStore.TriggerMode.entries[mode.selectedItemPosition], selected)
-            val result = AppRulePresentation(activity).describe(pkg, profile)
-            preview.addView(HaloUi.label(activity, text(R.string.app_rules_draft_preview), 15f, bold = true))
+            val local = menuDraft ?: store.wechatMenuEnabled()
+            if (menuHint != null && menuButton != null) {
+                val global = store.globalMenuEnabled()
+                val active = profile.trigger != AppRulesStore.TriggerMode.OFF
+                menuHint.setText(when {
+                    !active -> R.string.app_rules_wechat_menu_disabled
+                    global && local -> R.string.app_rules_wechat_menu_both
+                    global -> R.string.app_rules_wechat_menu_global
+                    local != store.wechatMenuEnabled() -> if (local) R.string.app_rules_wechat_menu_pending_enable
+                        else R.string.app_rules_wechat_menu_pending_disable
+                    local -> R.string.app_rules_wechat_menu_active
+                    else -> R.string.app_rules_wechat_menu_hint
+                })
+                menuButton.visibility = if (active && !global) View.VISIBLE else View.GONE
+                menuButton.setText(if (local) R.string.app_rules_wechat_menu_disable else R.string.app_rules_wechat_menu_enable)
+            }
+            val result = AppRulePresentation(activity).describe(pkg, profile, local)
+            val resetting = profile != original && profile == AppRulesStore.Profile()
+            val heading = if (resetting) R.string.app_rules_reset_preview else R.string.app_rules_draft_preview
+            preview.addView(HaloUi.label(activity, text(heading), 15f, bold = true))
             preview.addView(HaloUi.label(activity, text(result.trigger), 14f, HaloUi.accent))
             preview.addView(HaloUi.label(activity, text(R.string.app_rules_effective_note), 12f, HaloUi.secondary))
             preview.addView(HaloUi.label(activity, activity.getString(R.string.app_rules_available_actions,
@@ -260,14 +298,36 @@ internal class AppRulesSettings(private val activity: Activity) {
                 }
             }
         }
-        refreshPause = ::updateLabel
-        updateLabel()
+        menuButton?.setOnClickListener {
+            if (childDialog?.isShowing == true || store.globalMenuEnabled()) return@setOnClickListener
+            if (menuDraft ?: store.wechatMenuEnabled()) {
+                menuDraft = false
+                updateLabel()
+            } else {
+                childDialog = AlertDialog.Builder(activity)
+                    .setTitle(R.string.app_rules_wechat_menu_enable)
+                    .setMessage(R.string.app_rules_wechat_menu_consent)
+                    .setNegativeButton(R.string.cancel, null)
+                    .setPositiveButton(R.string.consent_accept) { _, _ ->
+                        menuDraft = true
+                        updateLabel()
+                    }.show()
+            }
+        }
+        resume.setOnClickListener { store.resumeApp(pkg); updateLabel() }
+        watchPauses(column, { store.nextPauseExpiryMillis(pkg) }, ::updateLabel)
         fun openActions(restored: Bundle? = null) {
             childDialog = chooseActions(selected, restored, { childSnapshot = it }) { selected = it; updateLabel() }
         }
         actionButton.setOnClickListener { openActions() }
         column.addView(actionButton)
-        column.addView(HaloUi.label(activity, text(R.string.app_rules_consent_hint), 13f, HaloUi.secondary))
+        val consentHint = when {
+            !wechat -> R.string.app_rules_consent_hint
+            activity.getSharedPreferences(HaloAppearance.SETTINGS_NAME, Context.MODE_PRIVATE)
+                .getBoolean("accessibility_consent", false) -> R.string.app_rules_wechat_read_hint
+            else -> R.string.app_rules_wechat_read_off
+        }
+        column.addView(HaloUi.label(activity, text(consentHint), 13f, HaloUi.secondary))
         val status = HaloUi.label(activity, "", 13f, HaloUi.accent).apply {
             tag = "app_rules_save_error"
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -278,12 +338,21 @@ internal class AppRulesSettings(private val activity: Activity) {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = updateLabel()
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
-        val dialog = AlertDialog.Builder(activity).setTitle(label(pkg)).setView(ScrollView(activity).apply { addView(column) })
-            .setPositiveButton(android.R.string.ok, null)
-            .setNeutralButton(R.string.app_rules_remove) { _, _ -> store.remove(pkg) }
+        val title = if (wechat) text(R.string.wechat_selection_settings) else label(pkg)
+        val dialog = AlertDialog.Builder(activity).setTitle(title).setView(ScrollView(activity).apply { addView(column) })
+            .setPositiveButton(R.string.save, null)
+            .setNeutralButton(R.string.app_rules_reset, null)
             .setNegativeButton(android.R.string.cancel, null).create()
         dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                selected = null
+                if (wechat) menuDraft = false
+                mode.setSelection(AppRulesStore.TriggerMode.DEFAULT.ordinal)
+                status.text = ""
+                updateLabel()
+            }
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                var menuChange: Boolean? = null
                 try {
                     val current = store.profile(pkg)
                     val trigger = AppRulesStore.TriggerMode.entries[mode.selectedItemPosition]
@@ -291,18 +360,24 @@ internal class AppRulesSettings(private val activity: Activity) {
                         if (trigger == original.trigger) current.trigger else trigger,
                         if (selected == original.actions) current.actions else selected
                     )
-                    if (updated != current) store.setProfile(pkg, updated)
+                    if (wechat) {
+                        val requested = if (updated.trigger == AppRulesStore.TriggerMode.OFF) false else menuDraft
+                        menuChange = requested?.takeIf { it != store.wechatMenuEnabled() }
+                    }
+                    if (updated != current || menuChange != null) store.setProfile(pkg, updated, wechatMenu = menuChange)
                 } catch (_: IllegalArgumentException) {
                     status.setText(R.string.disabled_apps_invalid)
                     return@setOnClickListener
                 }
                 Toast.makeText(activity, R.string.app_rules_saved, Toast.LENGTH_SHORT).show()
                 dialog.dismiss()
+                if (activity is MainActivity) activity.onAppRuleSaved(menuChange == true)
             }
         }
         dialog.show()
         AppSettingsDrafts.track(activity, dialog, "profile", onDismiss = { childDialog?.dismiss() }) { Bundle().apply {
             putString("package", pkg)
+            menuDraft?.let { putBoolean("wechatMenu", it) }
             if (mode.selectedItemPosition != original.trigger.ordinal) putInt("mode", mode.selectedItemPosition)
             if (selected == original.actions) putBoolean("useSavedActions", true)
             else selected?.let { putStringArrayList("actions", ArrayList(it)) }
@@ -454,7 +529,13 @@ internal class AppRulesSettings(private val activity: Activity) {
     }
 
     companion object {
-        fun disabledSummary(context: Context): String = context.getString(R.string.app_rules_disabled_summary,
-            AppRulesStore(context).disabledPackages().size)
+        fun triggerSummary(context: Context, profiles: Collection<AppRulesStore.Profile>): String {
+            val counts = profiles.groupingBy { it.trigger }.eachCount()
+            return listOfNotNull(
+                counts[AppRulesStore.TriggerMode.AUTO]?.let { context.getString(R.string.app_rules_count_auto, it) },
+                counts[AppRulesStore.TriggerMode.BUTTON]?.let { context.getString(R.string.app_rules_count_button, it) },
+                counts[AppRulesStore.TriggerMode.OFF]?.let { context.getString(R.string.app_rules_count_off, it) }
+            ).joinToString(" · ")
+        }
     }
 }

@@ -9,6 +9,29 @@ import kotlin.math.sin
 class RadialGeometryTest {
     private val geometry = RadialGeometry(160f, 160f, 70f, 150f, 4)
 
+    @Test fun `taps hit visible sectors while drags retain the center and outer tolerance`() {
+        for (gta in listOf(false, true)) for (density in listOf(1f, 3f)) {
+            val layout = RadialGeometry(500f, 500f, 70f * density, 150f * density, 8, gta, density)
+            for (index in 0 until layout.actionCount) {
+                val (innerX, innerY) = layout.pointAt(index, 25f * density)
+                val (outerX, outerY) = layout.pointAt(index, 155f * density)
+                val (iconX, iconY) = layout.actionCenter(index)
+                val action = RadialGeometry.Target.Action(index)
+                assertEquals(RadialGeometry.Target.Center, layout.tapTarget(innerX, innerY))
+                assertEquals(RadialGeometry.Target.Outside, layout.tapTarget(outerX, outerY))
+                assertEquals(action, layout.tapTarget(iconX, iconY))
+                assertEquals(action, layout.dragTarget(innerX, innerY, -1))
+                assertEquals(action, layout.dragTarget(outerX, outerY, -1))
+                val gapDegrees = if (gta) layout.sectorStartDegrees(index) +
+                    (layout.sectorSweepDegrees + layout.sweepDegrees) / 2f else layout.sectorStartDegrees(index)
+                val gap = Math.toRadians(gapDegrees.toDouble())
+                assertEquals(RadialGeometry.Target.Gap, layout.tapTarget(
+                    layout.centerX + cos(gap).toFloat() * 110 * density,
+                    layout.centerY + sin(gap).toFloat() * 110 * density))
+            }
+        }
+    }
+
     @Test fun `drag latch retains the visible selection at a boundary but releases after a deliberate crossing`() {
         for (count in listOf(6, 8, 12, 16)) for (gta in listOf(false, true)) {
             val layout = RadialGeometry(200f, 200f, 70f, 150f, count, gta)

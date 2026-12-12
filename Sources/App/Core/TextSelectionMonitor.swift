@@ -112,17 +112,6 @@ final class TextSelectionMonitor {
             assessment.pointAssessments.first?.isInsideFocusedElementBounds == true
     }
 
-    nonisolated static func shouldSuppressForFileDragPasteboard(typeIdentifiers: [String]) -> Bool {
-        let normalizedTypes = Set(typeIdentifiers.map { $0.lowercased() })
-        let fileDragTypeHints: Set<String> = [
-            NSPasteboard.PasteboardType.fileURL.rawValue.lowercased(),
-            "nsfilenamespboardtype",
-            "com.apple.pasteboard.promised-file-url"
-        ]
-
-        return !normalizedTypes.intersection(fileDragTypeHints).isEmpty
-    }
-
     nonisolated static func shouldSuppressForFrontmostApp(
         bundleID: String?,
         localizedName: String?
@@ -186,16 +175,14 @@ final class TextSelectionMonitor {
         return true
     }
 
-    nonisolated static func isFileDragInProgress(
+    nonisolated static func didStartDragAndDrop(
         dragPasteboardChangeCountAtMouseDown: Int,
         currentDragPasteboardChangeCount: Int,
-        typeIdentifiers: [String]
+        types: [NSPasteboard.PasteboardType]
     ) -> Bool {
-        guard currentDragPasteboardChangeCount != dragPasteboardChangeCountAtMouseDown else {
-            return false
-        }
-
-        return shouldSuppressForFileDragPasteboard(typeIdentifiers: typeIdentifiers)
+        // Moving a selection, link, or file publishes a payload on the drag
+        // pasteboard. Highlighting text leaves that pasteboard alone.
+        currentDragPasteboardChangeCount != dragPasteboardChangeCountAtMouseDown && !types.isEmpty
     }
 
     static func currentFrontmostWindowSnapshot(
@@ -406,6 +393,12 @@ final class TextSelectionMonitor {
         .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel
     ]
     nonisolated static let emptyInputCancelEventMask = pendingInteractionCancelEventMask.union(.flagsChanged)
+
+    // A trackpad can report contact, cancellation or the end of scrolling without moving the page.
+    static func isStationaryScroll(_ event: NSEvent) -> Bool {
+        event.type == .scrollWheel && event.scrollingDeltaX == 0 && event.scrollingDeltaY == 0
+    }
+
     nonisolated static let mouseEventMask: CGEventMask =
         (1 << CGEventType.leftMouseDown.rawValue) |
         (1 << CGEventType.leftMouseUp.rawValue) |
@@ -838,16 +831,15 @@ final class TextSelectionMonitor {
         cancelPendingSelectionPresentation()
 
         let dragPasteboard = NSPasteboard(name: .drag)
-        let dragPasteboardTypes = dragPasteboard.types?.map(\.rawValue) ?? []
         let dragPasteboardChangeCountAtMouseDown = mouseDownDragPasteboardChangeCount ?? dragPasteboard.changeCount
         let windowSnapshotAtMouseDown = mouseDownWindowSnapshot
         let processIdentifierAtMouseDown = mouseDownProcessIdentifier
         let selectionWindowAtMouseDown = mouseDownSelectionWindow
 
-        if Self.isFileDragInProgress(
+        if Self.didStartDragAndDrop(
             dragPasteboardChangeCountAtMouseDown: dragPasteboardChangeCountAtMouseDown,
             currentDragPasteboardChangeCount: dragPasteboard.changeCount,
-            typeIdentifiers: dragPasteboardTypes
+            types: dragPasteboard.types ?? []
         ) {
             resetMouseDownState()
             return
@@ -1073,6 +1065,7 @@ final class TextSelectionMonitor {
                 matching: Self.emptyInputCancelEventMask
             ) { [weak self] event in
                 guard let self, self.pendingEmptyInputCheckID == emptyInputCheckID,
+                      !Self.isStationaryScroll(event),
                       !AccessibilityManager.isCopyFallbackEvent(event.cgEvent) else { return }
                 self.cancelPendingInteraction()
             }
@@ -1637,6 +1630,7 @@ final class TextSelectionMonitor {
             guard let self,
                   self.pendingSelectionTaskID == requestID ||
                     self.pendingPresentationRequestID == requestID,
+                  !Self.isStationaryScroll(event),
                   !AccessibilityManager.isCopyFallbackEvent(event.cgEvent) else { return }
             // Keep cancellation active through AX retries and copy fallback;
             // the fallback's explicitly tagged Cmd+C must not cancel itself.
