@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## v0.3.49
+
+- 点击圆环时，在同一可见扇区内按下并松开才会执行动作。按住拖动时，圆心会显示当前动作名，移回圆心松开即可取消。
+- 右键、中键或按住 Control 点击会关闭圆环。用键盘切换动作后再松开鼠标，也不会触发之前按下的动作。
+- 双指轻放在触控板上时，圆环会保持打开，开始滚动后才关闭。拖放文件、链接或已选文字时，也更少误弹出圆环。
+
+- To click an action, press and release in the same visible sector. While dragging, check the action name in the center or return to the center and release to cancel.
+- Right-click, middle-click, or Control-click to dismiss the wheel. Switching actions with the keyboard cancels a pending mouse press.
+- Resting two fingers on the trackpad keeps the wheel open until you scroll. Dragging files, links, or selected text is less likely to open the wheel by accident.
+
 ## v0.3.48
 
 - 圆环会在执行前核对插件和来源应用的最新设置。打开圆环后停用或更改插件，选中旧动作时会提示重新选择。
